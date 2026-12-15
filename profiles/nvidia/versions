@@ -19,5 +19,6 @@ NVIDIA_CTK_SIGNER_FINGERPRINT=C95B321B61E88C1809C4F759DDCAE044F796ECB0
 # 615, not to 610. Whether IronFlockOS follows them or a production branch is
 # decided in WP-4.2.
 NVIDIA_DRIVER_VERSION=620.70.06-1
-# NVIDIA Container Toolkit 1.20.1 (2026-09-19).
-NVIDIA_CONTAINER_TOOLKIT_VERSION=1.20.1-1
+# NVIDIA Container Toolkit 1.20.3 (2026-12-14, built with Go 1.27.5; 1.20.1 and
+# 1.20.2 carry the Go 1.27.1 standard library).
+NVIDIA_CONTAINER_TOOLKIT_VERSION=1.20.3-1
