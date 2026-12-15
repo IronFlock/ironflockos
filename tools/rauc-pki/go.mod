@@ -1,6 +1,6 @@
 module github.com/ironflock/ironflockos/tools/rauc-pki
 
-go 1.27.4
+go 1.27.5
 
 require golang.org/x/oauth2 v0.37.0
 
