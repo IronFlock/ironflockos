@@ -54,8 +54,9 @@ jobs:
   test:
     name: test
     runs-on: ${{ inputs.runner }}
-    # arm64 runners have no KVM: the arm64 image boots emulated (TCG).
-    timeout-minutes: 90
+    # arm64 runners have no KVM: the arm64 image boots emulated (TCG), and the
+    # real-time one takes 75 to 88 minutes.
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
