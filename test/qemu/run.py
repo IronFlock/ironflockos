@@ -2270,14 +2270,14 @@ esac
                 self.vm.run(f"umount {mnt} && rmdir {mnt}")
             self.vm.reboot(self.boot_timeout)
             starts = self.vm.kernel_starts()
+            # The whole boot first: the shell answers before RAUC can, and
+            # Docker's start time is there to compare.
+            self.vm.run("systemctl is-system-running --wait", timeout=self.boot_timeout, check=False)
             if self.booted() != "A":
                 raise TestFailure(f"booted {self.booted()} after the update, expected A")
             # The host part, before Docker.
             self.wait_for("test -s /var/lib/ironflockos/appliance-host", 120, "slot A's host part")
             self.vm.run(f"grep -qx 'appliance restore-host --install-dir /opt/ironflock' {ACCESS_CI}/args")
-            # The mark comes before the unit's end, and Docker starts after
-            # it: the boot first, then Docker's start time is there to compare.
-            self.vm.run("systemctl is-system-running --wait", timeout=self.boot_timeout, check=False)
             done = int(self.vm.run("systemctl show -P ExecMainExitTimestampMonotonic ironflockos-appliance-host.service"))
             docker = int(self.vm.run("systemctl show -P ExecMainStartTimestampMonotonic docker.service"))
             if not 0 < done <= docker:
