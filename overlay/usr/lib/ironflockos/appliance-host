@@ -1,0 +1,173 @@
+#!/bin/bash
+# The IronFlock appliance's host part on every root slot, and the trial of a
+# slot an update brought (ADR-0024, sections 3 and 4).
+#
+#   appliance-host restore      (ironflockos-appliance-host.service, at boot
+#                               before Docker and the agent) on a machine with
+#                               /etc/ironflockos/appliance.conf, once per root
+#                               slot: `ironflock appliance restore-host`, which
+#                               makes the appliance's units and host settings
+#                               the slot came without
+#   appliance-host trial        one look at the trial of this slot
+#   appliance-host trial-watch  (ironflockos-appliance-trial.service) a look
+#                               every minute while the slot is on trial
+#
+# The trial: rauc-post-install marks a root slot it writes under an appliance
+# (/var/lib/ironflockos/appliance-trial). It ends once the agent has reached
+# its platform, which on an appliance is the appliance, or the slot is proven.
+# After 30 minutes of uptime without that, the mark goes, the slot is marked
+# bad and the machine restarts into the other slot, which RAUC must name
+# good: once, and only on a machine with an appliance whose agent is
+# enrolled.
+set -uo pipefail
+export LC_ALL=C
+
+# IRONFLOCKOS_APPLIANCE_CONF, IRONFLOCKOS_STATE, IRONFLOCKOS_IRONFLOCK, IRONFLOCKOS_TIMEOUT,
+# IRONFLOCKOS_AGENT_RUN, IRONFLOCKOS_AGENT_DIR, IRONFLOCKOS_UPTIME, IRONFLOCKOS_LOOK_SECONDS: for
+# the unit tests only. IRONFLOCKOS_APPLIANCE_TRIAL_SECONDS: for the unit and VM tests only.
+appliance_conf=${IRONFLOCKOS_APPLIANCE_CONF:-/etc/ironflockos/appliance.conf}
+state=${IRONFLOCKOS_STATE:-/var/lib/ironflockos}
+ironflock=${IRONFLOCKOS_IRONFLOCK:-/usr/bin/ironflock}
+restore_timeout=${IRONFLOCKOS_TIMEOUT:-150}
+agent_run=${IRONFLOCKOS_AGENT_RUN:-/run/ironflock-device-agent}
+agent_dir=${IRONFLOCKOS_AGENT_DIR:-/opt/ironflock/device-agent}
+uptime_file=${IRONFLOCKOS_UPTIME:-/proc/uptime}
+window=${IRONFLOCKOS_APPLIANCE_TRIAL_SECONDS:-1800}
+look=${IRONFLOCKOS_LOOK_SECONDS:-60}
+
+restored=$state/appliance-host
+trial=$state/appliance-trial
+proven=$state/slot-proven
+
+# install_dir: sets dir to the install directory of appliance.conf, or
+# reason and fails.
+install_dir() {
+  local line count=0
+  dir="" reason=""
+  if [ ! -f "$appliance_conf" ]; then
+    reason="no $appliance_conf"
+    return 1
+  fi
+  if [ "$(wc -c <"$appliance_conf")" -gt 4096 ]; then
+    reason="$appliance_conf is larger than 4 KiB"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case "$line" in
+      install-dir=*)
+        count=$((count + 1))
+        dir=${line#install-dir=}
+        ;;
+    esac
+  done <"$appliance_conf"
+  if [ "$count" -ne 1 ]; then
+    reason="$appliance_conf names install-dir= $count times, not once"
+    return 1
+  fi
+  if [[ ! "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "/$dir/" == */../* ]] || [ "$dir" = / ]; then
+    reason="$appliance_conf: install-dir= is not an absolute path of A-Za-z0-9._/- without .."
+    return 1
+  fi
+}
+
+restore() {
+  local rc=0
+  if [ ! -e "$appliance_conf" ]; then
+    echo "appliance-host: no appliance on this machine"
+    return 0
+  fi
+  if [ -e "$restored" ]; then
+    echo "appliance-host: this slot has the appliance's host part since $(cat "$restored" 2>/dev/null)"
+    return 0
+  fi
+  if ! install_dir; then
+    echo "appliance-host: $reason: the appliance's host part is not restored" >&2
+    return 1
+  fi
+  echo "appliance-host: this slot has not had the appliance's host part yet: ironflock appliance restore-host --install-dir $dir"
+  HOME=/root timeout --kill-after=10 "$restore_timeout" "$ironflock" appliance restore-host --install-dir "$dir" </dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "appliance-host: ironflock appliance restore-host ended with exit code $rc: the next boot tries again" >&2
+    return 1
+  fi
+  mkdir -p "$state"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$restored.new" && mv -f "$restored.new" "$restored"
+  sync "$restored" 2>/dev/null || sync
+  echo "appliance-host: the appliance's host part is in place in this slot"
+}
+
+uptime_now() {
+  local up
+  up=$(cut -d' ' -f1 "$uptime_file" 2>/dev/null)
+  echo "${up%%.*}"
+}
+
+# other_good: a root slot other than the booted one that RAUC names good.
+other_good() {
+  rauc status --output-format=json 2>/dev/null | jq -r '
+    .booted as $b | .slots[] | to_entries[]
+    | select(.value.class == "rootfs" and .value.bootname != $b and .value.boot_status == "good")
+    | .key' 2>/dev/null | head -n 1
+}
+
+# judge: one look at the trial. Exits 0 when the trial goes on or ended, 1
+# when it could not end it as it should.
+judge() {
+  local up slot
+  [ -e "$trial" ] || return 0
+  if [ -e "$agent_run/connected" ] || [ -e "$proven" ]; then
+    rm -f "$trial"
+    echo "appliance-host: the appliance's device has connected on this slot: the trial ends, the slot stays"
+    return 0
+  fi
+  up=$(uptime_now)
+  [[ "$up" =~ ^[0-9]+$ ]] || up=0
+  if [ "$up" -lt "$window" ]; then return 0; fi
+  # Once only, whatever follows: a crash or a restart after this does not
+  # bring the trial back.
+  rm -f "$trial"
+  sync "$state" 2>/dev/null || sync
+  if [ ! -e "$appliance_conf" ]; then
+    echo "appliance-host: the trial ends: the machine has no appliance any more"
+    return 0
+  fi
+  if [ ! -e "$agent_dir/enrolled" ]; then
+    echo "appliance-host: the trial ends: the agent is not enrolled, so nothing tells whether the appliance runs; the slot stays" >&2
+    return 0
+  fi
+  slot=$(other_good)
+  if [ -z "$slot" ]; then
+    echo "appliance-host: the appliance's device has not connected within $((window / 60)) minutes, but RAUC names no other good root slot: the slot stays" >&2
+    return 1
+  fi
+  echo "appliance-host: the appliance's device has not connected within $((window / 60)) minutes: this slot is marked bad and the machine restarts into $slot" >&2
+  if ! rauc status mark-bad booted; then
+    # Not marked good either: the boot loader falls back all the same.
+    echo "appliance-host: could not mark the slot bad; restarting all the same" >&2
+  fi
+  systemctl reboot
+}
+
+case "${1:-}" in
+  restore)
+    restore
+    exit $?
+    ;;
+  trial)
+    judge
+    exit $?
+    ;;
+  trial-watch)
+    while [ -e "$trial" ]; do
+      judge || true
+      [ -e "$trial" ] || break
+      sleep "$look"
+    done
+    exit 0
+    ;;
+  *)
+    echo "usage: appliance-host restore | trial | trial-watch" >&2
+    exit 2
+    ;;
+esac

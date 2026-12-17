@@ -20,3 +20,12 @@ enable ironflockos-network-profiles.service
 enable ironflockos-network-profiles-trial.service
 # Says when /apps is not /data/apps (docs/build.md, "Disk layout on a device").
 enable ironflockos-apps-check.service
+# SSH access without a .flock, from /etc/ironflockos/ssh-access.conf and the
+# IRONFLOCKOS partition (ADR-0023).
+enable ironflockos-ssh-access.service
+# An IronFlock appliance on IronFlockOS: its host part on every root slot, the
+# trial of an updated slot, the install staged on the IRONFLOCKOS partition
+# (ADR-0024).
+enable ironflockos-appliance-host.service
+enable ironflockos-appliance-trial.service
+enable ironflockos-appliance-setup.service

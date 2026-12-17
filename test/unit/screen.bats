@@ -630,8 +630,13 @@ SH
   done
   grep -q '^ExecStartPost=-/usr/lib/ironflockos/screen-message "Secure Boot is on: the NVIDIA GPU cannot be used.' \
     "$repo/profiles/nvidia/overlay/usr/lib/systemd/system/ironflockos-nvidia-secure-boot.service"
-  # Plymouth quits after enroll: its message is the one that stays.
-  grep -qx 'After=ironflockos-enroll.service' "$units/plymouth-quit.service.d/ironflockos.conf"
+  grep -qF 'on_screen "The SSH access file ssh-access.conf was refused: $reason."' "$lib/ssh-access"
+  grep -qF 'on_screen "The IronFlock appliance is being installed (attempt $st_attempt of $attempts). This takes a while."' \
+    "$lib/appliance-setup"
+  # Plymouth quits after enroll and once the appliance's install has said
+  # what it does: the message then is the one that stays.
+  grep -qx 'After=ironflockos-enroll.service ironflockos-appliance-setup.service' \
+    "$units/plymouth-quit.service.d/ironflockos.conf"
 }
 
 # --- no black between the firmware's picture and the splash (WP-8.7) --------

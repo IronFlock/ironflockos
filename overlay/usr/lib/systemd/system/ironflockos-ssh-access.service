@@ -1,0 +1,24 @@
+# SSH access without a .flock (ADR-0023): the user and keys of
+# /etc/ironflockos/ssh-access.conf, after taking one from the IRONFLOCKOS
+# partition, at every boot: every new root slot gets the account again.
+# Before enroll, which may create the account of a .flock's owner, and the
+# appliance's install; nothing waits for its result, and it is limited to a
+# minute, so a fault here holds up no boot. sshd needs nothing of it to start:
+# it reads the keys at each login. /data and /home are not required (nofail
+# mounts, all before local-fs.target): without them the partition's file is
+# applied to the slot's own /home.
+[Unit]
+Description=IronFlockOS: SSH access from /etc/ironflockos/ssh-access.conf
+Documentation=https://github.com/IronFlock/ironflockos/blob/main/docs/adr/0023-ssh-access-without-a-flock.md
+After=local-fs.target ironflockos-data-layout.service ironflockos-data-missing.service boot-efi.mount data.mount
+Before=ironflockos-enroll.service ironflockos-appliance-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/ironflockos/ssh-access
+TimeoutStartSec=1min
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

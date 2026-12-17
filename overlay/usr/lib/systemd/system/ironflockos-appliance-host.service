@@ -1,0 +1,24 @@
+# The IronFlock appliance's host part on a new root slot (ADR-0024, section
+# 3): on a machine with /etc/ironflockos/appliance.conf, once per slot,
+# `ironflock appliance restore-host` makes the units and host settings that
+# `ironflock appliance install` made in the slot before. Before Docker, which
+# reads its settings at its start, and the agent. Limited to three minutes;
+# a failure is tried again at the next boot of the slot.
+[Unit]
+Description=IronFlockOS: the IronFlock appliance's host part in this root slot
+Documentation=https://github.com/IronFlock/ironflockos/blob/main/docs/adr/0024-an-appliance-on-ironflockos.md
+After=local-fs.target ironflockos-data-layout.service data.mount
+RequiresMountsFor=/data /opt/ironflock
+Before=containerd.service docker.service ironflockos-enroll.service ironflock-device-agent.service
+ConditionPathExists=/etc/ironflockos/appliance.conf
+ConditionPathExists=!/var/lib/ironflockos/appliance-host
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/ironflockos/appliance-host restore
+TimeoutStartSec=3min
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

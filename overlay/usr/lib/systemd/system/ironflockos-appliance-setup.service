@@ -1,0 +1,28 @@
+# The IronFlock appliance's install from the options staged on the IRONFLOCKOS
+# partition (ADR-0024, sections 5 to 7), and at later boots the reason when it
+# gave up. Ready once it has decided what to do and put it on the splash (at
+# most two minutes); the attempts run beside the rest of the system, which
+# waits for none of them. Each attempt is limited by the script.
+[Unit]
+Description=IronFlockOS: the IronFlock appliance's install staged on the IRONFLOCKOS partition
+Documentation=https://github.com/IronFlock/ironflockos/blob/main/docs/adr/0024-an-appliance-on-ironflockos.md
+# /data is not required: without it (ironflockos-data-missing) the script
+# says that the install waits for a boot with it.
+After=local-fs.target ironflockos-data-missing.service docker.service NetworkManager.service \
+  ironflockos-enroll.service ironflockos-ssh-access.service ironflockos-appliance-host.service \
+  ironflockos-proxy.service ironflockos-ca.service
+Wants=docker.service NetworkManager.service
+ConditionPathExists=|/boot/efi/appliance/install.conf
+ConditionPathExists=|/data/ironflockos/appliance-setup/state
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/lib/ironflockos/appliance-setup
+TimeoutStartSec=2min
+TimeoutStopSec=30s
+Environment=HOME=/root
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target
