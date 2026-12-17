@@ -354,6 +354,60 @@ the agent and keeps its proxy in `/etc/ironflockos/proxy.conf`.
 The device-agent marks the booted slot good once it has reached the platform
 (WP-2.4, device-agent 1.6.0); a slot it never marks falls back.
 
+### SSH access without a `.flock`
+
+A machine installed without a `.flock` (`ironflock os install --no-flock`,
+`ironflock appliance install --replace-os`) gets its SSH access from
+`ssh-access.conf` on the IRONFLOCKOS partition
+([ADR-0023](adr/0023-ssh-access-without-a-flock.md)): one user and its public
+keys.
+
+```ini
+user=operator
+key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... operator@laptop
+```
+
+`ironflockos-ssh-access` takes the file at the next boot into
+`/etc/ironflockos/ssh-access.conf` (a link to `/data/ironflockos/ssh-access.conf`,
+root only) and removes it from the partition; one it refuses is renamed
+`ssh-access.conf.refused` and changes nothing. At every boot, before enroll, it
+creates the user when the slot has none (a home, bash, no password, as
+`ironflock` creates the user of a `.flock`), puts the keys into
+`/run/ironflockos/ssh-access/<user>`, which `sshd` reads besides the user's own
+`authorized_keys`, and gives the user `sudo` without a password
+(`/etc/sudoers.d/ironflockos-ssh-access`). So the access outlives updates and any
+enrolment with a `.flock`. Without the file the keys and the rule go, and the
+account stays. `/usr/lib/ironflockos/ssh-access check FILE` says whether a file
+would be taken.
+
+### An appliance on IronFlockOS
+
+The IronFlock appliance runs on IronFlockOS as on any Linux: `ironflock appliance
+install` installs it, its files in `/opt/ironflock` on `/data`
+([ADR-0024](adr/0024-an-appliance-on-ironflockos.md)). Its host part (units,
+`/etc/ironflock`, Docker's settings) is in the root slot, which an update
+replaces, so the image keeps it going:
+
+- **The host part on every new slot.** `ironflock` writes
+  `/etc/ironflockos/appliance.conf` (on `/data`) when it has installed the
+  appliance. On a slot that has not had it yet, `ironflockos-appliance-host` runs
+  `ironflock appliance restore-host` before Docker, enroll and the agent start,
+  and marks the slot once that succeeded; a failure is tried again at the next
+  boot.
+- **The trial of an updated slot.** RAUC's post-install marks a slot it writes
+  under an appliance. On that slot `ironflockos-appliance-trial` waits for the
+  agent to reach its platform, which is the appliance; after 30 minutes without
+  that, it marks the slot bad and restarts the machine into the slot it came
+  from, once.
+- **The install on the first boot.** `ironflock appliance install --replace-os`
+  stages the install in the folder `appliance` on the IRONFLOCKOS partition
+  (`install.conf` with its arguments, `license.env` with the key, the files they
+  name). `ironflockos-appliance-setup` runs it on the first boot, up to three
+  attempts, and then removes the folder; when it gives up, the key goes to
+  `/opt/ironflock/license.env` and the reason to the splash, and SSH stays.
+  `/data/ironflockos/appliance-setup/state` says where it is, readable by any
+  user over SSH.
+
 ## Time
 
 chrony keeps the clock on every image ([ADR-0013](adr/0013-chrony-keeps-the-time-ptp-per-device.md)).
@@ -932,13 +986,17 @@ console lines are as they were):
 | `ironflockos-data-missing` | The data partition could not be mounted: the apps do not run. |
 | `ironflockos-apps-check` | The apps' data is not on the data partition: it is lost at the next update. |
 | `ironflockos-network-profiles` | The network profile NAME was refused: it is not taken. |
+| `ironflockos-ssh-access` | The SSH access file ssh-access.conf was refused: REASON. |
+| `ironflockos-appliance-setup` | The IronFlock appliance is being installed (attempt N of 3). This takes a while. / The appliance's install gave up: REASON. Log in over SSH and run: sudo ironflock appliance install |
 | `ironflockos-factory-reset` | Factory reset: this takes a few minutes. Do not turn the device off. / Factory reset done: the device restarts. / The factory reset failed this time: the next start tries again. / The factory reset gave up: see factory-reset.log on the IRONFLOCKOS partition. |
 | `ironflockos-nvidia-secure-boot` | Secure Boot is on: the NVIDIA GPU cannot be used. Turn Secure Boot off in the firmware setup. |
 
 The theme shows the last one, in white on a dark background and in black on a
-light one. Plymouth quits after `ironflockos-enroll` (the drop-in for
-`plymouth-quit.service`), so the message that is there then stays below the
-picture after the boot.
+light one. Plymouth quits after `ironflockos-enroll` and after
+`ironflockos-appliance-setup` is ready (the drop-in for `plymouth-quit.service`),
+so the message that is there then stays below the picture after the boot. A
+message that comes later, as the appliance's install giving up long after the
+boot, reaches the splash only at the next boot.
 
 **Keys at the screen.** A person with a keyboard at the device has the keys
 of any PC:
