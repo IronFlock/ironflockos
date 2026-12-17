@@ -2121,11 +2121,28 @@ esac
         return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
     def wait_setup(self, state):
+        """The appliance's install in state, and the script's run over. The
+        script writes the state before it removes the staging (a power loss
+        in between leaves a state to finish from), and the unit stays active
+        (Type=notify) until the script exits: the state alone comes too soon
+        for checks of the partition, and for the next staging."""
+        unit = "ironflockos-appliance-setup.service"
         try:
-            self.wait_for(f"grep -qx state={state} {self.SETUP_STATE}", 180, f"the appliance's install to be {state}")
+            self.wait_for(f"grep -qx state={state} {self.SETUP_STATE}"
+                          f" && systemctl show -P ActiveState {unit} | grep -qxE 'inactive|failed'",
+                          self.boot_timeout, f"the appliance's install to be {state} and its run to end")
         except TestFailure as e:
-            raise TestFailure(f"{e}\n{self.explain('ironflockos-appliance-setup.service')}") from None
+            raise TestFailure(f"{e}\n{self.explain(unit)}") from None
         return self.setup_state()
+
+    def staging_gone(self, where):
+        """The staging left the IRONFLOCKOS partition, and no file there
+        holds the test's license key."""
+        left = self.vm.run(f"ls -la /boot/efi/appliance 2>/dev/null; grep -rls {CI_LICENSE_KEY} /boot/efi",
+                           check=False).strip()
+        if left:
+            raise TestFailure(f"{where}: the staging is still on the IRONFLOCKOS partition:\n{left}\n"
+                              f"{self.explain('ironflockos-appliance-setup.service')}")
 
     def appliance_setup(self):
         """ADR-0024, sections 5 to 7: the appliance's install staged on the
@@ -2152,7 +2169,7 @@ esac
             want = "appliance install --yes --json --license-file /boot/efi/appliance/license.env --version 1.6.60 --no-tls"
             if args != want:
                 raise TestFailure(f"the install ran as `{args}`, expected `{want}`")
-            self.vm.run(f"test ! -e /boot/efi/appliance && ! grep -rqs {CI_LICENSE_KEY} /boot/efi")
+            self.staging_gone("after the good run")
             got = self.vm.run(f"stat -c %a {self.SETUP_STATE} /data/ironflockos/appliance-setup/result.json").split()
             if got != ["644", "600"]:
                 raise TestFailure(f"the state and the result have modes {got}, expected 644 and 600")
@@ -2167,7 +2184,8 @@ esac
                 raise TestFailure(f"the refused key's state: {state}")
             self.vm.run(f"test \"$(cat /opt/ironflock/license.env)\" = LICENSE_KEY={CI_LICENSE_KEY}"
                         " && test \"$(stat -c %a /opt/ironflock/license.env)\" = 600")
-            self.vm.run("test ! -e /boot/efi/appliance && test -e /data/ironflockos/appliance-setup/staged/install.conf"
+            self.staging_gone("after the refused key")
+            self.vm.run("test -e /data/ironflockos/appliance-setup/staged/install.conf"
                         " && test \"$(stat -c %a /data/ironflockos/appliance-setup/staged)\" = 700")
             self.vm.run("systemctl reset-failed ironflockos-appliance-setup.service")
             self.ssh_access_works("after the appliance's install gave up")
@@ -2196,6 +2214,10 @@ esac
         self.vm.run("systemctl start ironflockos-appliance-setup.service", timeout=180)
         self.wait_for(f"grep -qx state=installing {self.SETUP_STATE} && test \"$(cat {ACCESS_CI}/runs)\" = 1", 120,
                       "the first attempt to run")
+        # The stand-in's count of its runs on the disk before the power goes,
+        # which its own sync may not have finished yet: the count says which
+        # run the next boot's is. The script synced its state by itself.
+        self.vm.run("sync")
         starts = self.vm.kernel_starts()
         self.vm._send("echo b > /proc/sysrq-trigger\r")
         self.vm.wait_shell(self.boot_timeout, starts)
@@ -2205,7 +2227,10 @@ esac
             raise TestFailure(f"after the power loss the install ended as attempt {state.get('attempt')}, expected 2")
         self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-appliance-setup"
                     " | grep -q 'attempt 1 of 3 was cut short'")
-        self.vm.run(f"test \"$(cat {ACCESS_CI}/runs)\" = 2 && test ! -e /boot/efi/appliance")
+        runs = self.vm.run(f"cat {ACCESS_CI}/runs").strip()
+        if runs != "2":
+            raise TestFailure(f"ironflock ran {runs} times through the power loss, expected 2")
+        self.staging_gone("after the power loss")
         self.ssh_access_works("after a power loss during the appliance's install")
 
     def appliance_trial(self):
@@ -2250,6 +2275,9 @@ esac
             # The host part, before Docker.
             self.wait_for("test -s /var/lib/ironflockos/appliance-host", 120, "slot A's host part")
             self.vm.run(f"grep -qx 'appliance restore-host --install-dir /opt/ironflock' {ACCESS_CI}/args")
+            # The mark comes before the unit's end, and Docker starts after
+            # it: the boot first, then Docker's start time is there to compare.
+            self.vm.run("systemctl is-system-running --wait", timeout=self.boot_timeout, check=False)
             done = int(self.vm.run("systemctl show -P ExecMainExitTimestampMonotonic ironflockos-appliance-host.service"))
             docker = int(self.vm.run("systemctl show -P ExecMainStartTimestampMonotonic docker.service"))
             if not 0 < done <= docker:
