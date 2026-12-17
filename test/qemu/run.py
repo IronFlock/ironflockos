@@ -17,14 +17,19 @@ kernel have to pass its checks, and the kernel runs locked down.
 
 Sequence (WP-1.3, WP-1.4, WP-1.7): first boot (boot chain and Secure Boot
 state, partitions grown, /data layout, identity, SSH policy, RAUC slot A good,
-Docker, fwupd, enrolled through `ironflock enroll`); ironflock in the image
+Docker, fwupd, enrolled through `ironflock enroll`; ADR-0023: the SSH access
+of an ssh-access.conf on the IRONFLOCKOS partition, which lasts through the
+change of hands, the reboot and the update); ironflock in the image
 (WP-5.1 of the CLI's plan: /usr/bin/ironflock, `ironflock status`, its refusals, a .flock that
 is not accepted); `ironflock os` on the device as written (WP-5.2, WP-5.3:
 `os rollback` refuses, `os update` refuses a catalog of the test's own, which
 IronFlock did not sign; WP-5.5: `os reset` refuses a user other than root and
 a .flock that waits on the IRONFLOCKOS partition); enrolled, the device changes hands with `sudo ironflock
 agent configure -c` run by its owner over SSH, and back; for nvidia
-the driver, its modules and the container runtime without a GPU; reboot
+the driver, its modules and the container runtime without a GPU; the
+appliance's install staged on the IRONFLOCKOS partition (ADR-0024) with a
+stand-in for ironflock: a good run, a refused key, no network and, under KVM,
+a power loss; reboot
 (state persists, a proxy.conf, a corporate CA chain as ca.crt and a static
 network profile on the IRONFLOCKOS partition are taken); the splash (docs/build.md, "The screen"; every other
 boot is on text, ironflockos.boot=text, as the checks read the serial
@@ -45,7 +50,9 @@ factory reset (ADR-0015) through `ironflock os reset -c --keep-network`
 network settings and RAUC's state, enrolls with a new .flock, and slot A is
 cleared too;
 fallback: an update into slot A that is never marked good falls back to B,
-and `os rollback` refuses that slot;
+and `os rollback` refuses that slot; under KVM, an appliance's update into
+slot A (ADR-0024): its host part restored before Docker, and the trial goes
+back to slot B when the appliance's device does not connect;
 a kernel crash without a connection: the device restarts by itself on a slot
 that has proven itself, and the crash is on record on /data; last, on
 amd64-efi base under KVM, the slot of the released 0.17.0 image (downloaded,
@@ -57,7 +64,8 @@ the CLI's fixtures.
 
 Needs: qemu-system-<arch>, OVMF/AAVMF firmware (for --secure-boot the
 builds with Microsoft's keys: Debian's and Ubuntu's ovmf, qemu-efi-aarch64),
-mtools (mcopy), OpenSSL 3 (Ed25519 keys and signatures). Standard library
+mtools (mcopy), OpenSSL 3 (Ed25519 keys and signatures), ssh-keygen (the
+key of the test's ssh-access.conf). Standard library
 only; run with `python3 -I`.
 """
 
@@ -611,6 +619,20 @@ WAITING_FLOCK_NAME = "ironflockos-ci-waiting"
 # The device it becomes for a while with `ironflock agent configure -c`.
 OTHER_OWNER = "ironflockosother"
 OTHER_FLOCK_NAME = "ironflockos-ci-other"
+# The user of ssh-access.conf on the IRONFLOCKOS partition (ADR-0023), and
+# where the VM keeps the key that logs in as it.
+ACCESS_USER = "ironflockosops"
+ACCESS_KEY = "/data/ironflockos-ci-access"
+# The stand-in for /usr/bin/ironflock of the appliance's units (ADR-0024): the
+# image carries a CLI that may not have their commands yet, and a real
+# appliance install needs a license. It logs its arguments in ACCESS_CI.
+CI_IRONFLOCK = "/usr/local/sbin/ironflockos-ci-ironflock"
+ACCESS_CI = "/data/ironflockos-ci"
+# A license key of the right form that no cloud knows.
+CI_LICENSE_KEY = "00000000-0000-4000-8000-00000000c1c1"
+# The appliance's trial window in the test, in seconds of uptime (ADR-0024:
+# 30 minutes).
+APPLIANCE_TRIAL = 180
 # The static network profile the IRONFLOCKOS partition hands over (ADR-0016).
 STATIC_PROFILE = "ironflockos-ci-static"
 # The test's corporate CA chain (ADR-0021): made in the VM, on its own clock,
@@ -679,6 +701,27 @@ def put_test_flock(disk, workdir):
     subprocess.run(["mcopy", "-n", "-o", "-i", f"{disk}@@{esp_offset(disk)}", path, "::/ironflockos-ci.flock"], check=True)
     log("test copy: ironflockos-ci.flock on the IRONFLOCKOS partition")
     return "ironflockos-ci.flock"
+
+
+def put_test_ssh_access(disk, workdir):
+    """ssh-access.conf (ADR-0023) on the test copy's IRONFLOCKOS partition, as
+    `ironflock os install --no-flock` puts it there: ACCESS_USER and a key
+    made for the test. Returns the private key, which the VM gets to log in
+    with."""
+    key = os.path.join(workdir, "ironflockos-ci-access")
+    for f in (key, key + ".pub"):
+        if os.path.exists(f):
+            os.remove(f)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "ironflockos-ci-access", "-f", key], check=True)
+    with open(key + ".pub") as fh:
+        public = fh.read().strip()
+    path = os.path.join(workdir, "ssh-access.conf")
+    with open(path, "w") as fh:
+        fh.write(f"# the test's operator\nuser={ACCESS_USER}\nkey={public}\n")
+    subprocess.run(["mcopy", "-n", "-o", "-i", f"{disk}@@{esp_offset(disk)}", path, "::/ssh-access.conf"], check=True)
+    log(f"test copy: ssh-access.conf for {ACCESS_USER} on the IRONFLOCKOS partition")
+    with open(key) as fh:
+        return fh.read()
 
 
 def set_test_cmdline(disk, workdir, cmdline):
@@ -1975,6 +2018,263 @@ class Runner:
         self.vm.run(f"rm -rf {d}")
         self.ca_seeded = False
 
+    # --- SSH access without a .flock (ADR-0023) ------------------------------
+
+    def ssh_access(self):
+        """ADR-0023: the first boot took ssh-access.conf from the IRONFLOCKOS
+        partition (put_test_ssh_access). The device keeps it on /data, root
+        only; ACCESS_USER has a locked password, logs in with the key, which
+        sshd reads from /run besides the user's own authorized_keys, and has
+        sudo without a password. A file the image refuses is renamed, the unit
+        fails, and the access stays as it was."""
+        data = base64.b64encode(self.access_key.encode()).decode()
+        self.vm.run(f"echo {data} | base64 -d > {ACCESS_KEY} && chmod 600 {ACCESS_KEY}")
+        self.vm.run("test ! -e /boot/efi/ssh-access.conf && test -L /etc/ironflockos/ssh-access.conf")
+        got = self.vm.run("stat -c '%a %U' /data/ironflockos/ssh-access.conf").strip()
+        if got != "600 root":
+            raise TestFailure(f"the device's ssh-access.conf is {got}, not 600 root")
+        self.vm.run(f"grep -qx 'user={ACCESS_USER}' /data/ironflockos/ssh-access.conf")
+        said = self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-ssh-access")
+        for line in (f"ssh-access: took ssh-access.conf from the IRONFLOCKOS partition: user {ACCESS_USER}, 1 keys",
+                     f"ssh-access: created the account {ACCESS_USER}",
+                     f"ssh-access: user {ACCESS_USER}: 1 keys, sudo without a password"):
+            if line not in said.splitlines():
+                raise TestFailure(f"ironflockos-ssh-access did not say {line!r}:\n{said}")
+        status = self.vm.run(f"passwd -S {ACCESS_USER}").split()
+        if len(status) < 2 or status[1] != "L":
+            raise TestFailure(f"{ACCESS_USER}'s password is not locked: {status}")
+        conf = self.vm.run(f"sshd -T -C user={ACCESS_USER},host=localhost,addr=127.0.0.1")
+        files = [line for line in conf.splitlines() if line.startswith("authorizedkeysfile ")]
+        if len(files) != 1 or "/run/ironflockos/ssh-access/" not in files[0] or ".ssh/authorized_keys" not in files[0]:
+            raise TestFailure(f"sshd does not read the keys in /run besides the user's own: {files}")
+        self.ssh_access_works("after the first boot")
+        # Refused: a file for root. The device's access stays.
+        self.vm.run(f"printf 'user=root\\nkey=%s\\n' \"$(cat /run/ironflockos/ssh-access/{ACCESS_USER})\""
+                    " > /boot/efi/ssh-access.conf && sync")
+        rc, out = self.exit_code("/usr/lib/ironflockos/ssh-access check /boot/efi/ssh-access.conf")
+        if rc != 1 or out.strip() != "ssh-access: the user is root":
+            raise TestFailure(f"ssh-access check of a file for root: exit {rc}, {out!r}")
+        rc, _ = self.exit_code("systemctl restart ironflockos-ssh-access.service")
+        if rc == 0:
+            raise TestFailure("ironflockos-ssh-access did not fail with a refused ssh-access.conf")
+        self.vm.run("test ! -e /boot/efi/ssh-access.conf && test -e /boot/efi/ssh-access.conf.refused")
+        self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-ssh-access"
+                    " | grep -q 'refused ssh-access.conf: the user is root; renamed to ssh-access.conf.refused'")
+        self.vm.run("rm /boot/efi/ssh-access.conf.refused && systemctl reset-failed ironflockos-ssh-access.service")
+        self.ssh_access_works("after a refused file")
+
+    def ssh_access_works(self, where):
+        """ACCESS_USER logs in over SSH with the key of ssh-access.conf and
+        has sudo without a password; its own authorized_keys is not written."""
+        ssh = (f"timeout 120 ssh -F /dev/null -i {ACCESS_KEY} -o BatchMode=yes -o StrictHostKeyChecking=no "
+               f"-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR {ACCESS_USER}@127.0.0.1")
+        rc, out = self.exit_code(f"{ssh} 'id -un && sudo -n true && echo sudo-ok' </dev/null", timeout=180)
+        if rc != 0 or f"{ACCESS_USER}" not in out.split() or "sudo-ok" not in out.split():
+            diag = self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-ssh-access -u ssh -n 40; "
+                               f"ls -l /run/ironflockos/ssh-access /etc/sudoers.d; id {ACCESS_USER}", check=False)
+            raise TestFailure(f"{ACCESS_USER}'s SSH login with sudo {where}: exit {rc}\n{out}\n{diag}")
+        self.vm.run(f"test ! -e /home/{ACCESS_USER}/.ssh/authorized_keys")
+
+    # --- An appliance on IronFlockOS (ADR-0024) -------------------------------
+
+    # CI_IRONFLOCK: run number n, its arguments logged; ACCESS_CI/exits says
+    # how run n ends (0 when no line: success).
+    CI_IRONFLOCK_SCRIPT = f"""#!/bin/sh
+d={ACCESS_CI}
+mkdir -p $d
+n=$(( $(cat $d/runs 2>/dev/null || echo 0) + 1 ))
+echo $n > $d/runs
+echo "$*" >> $d/args
+sync
+code=$(sed -n "${{n}}p" $d/exits 2>/dev/null)
+case "${{code:-0}}" in
+  sleep) sleep 3600; exit 1 ;;
+  0) echo '{{"url": "http://ironflockos-ci"}}'; exit 0 ;;
+  *) echo "{{\\"error\\": {{\\"kind\\": \\"ci\\", \\"message\\": \\"the test's exit $code\\"}}}}"; exit "$code" ;;
+esac
+"""
+    SETUP_STATE = "/data/ironflockos/appliance-setup/state"
+
+    def put_ci_ironflock(self, root, dropins):
+        """CI_IRONFLOCK in the root slot at root ("" for the booted one), and
+        drop-ins that point units at it: {unit: environment line}."""
+        data = base64.b64encode(self.CI_IRONFLOCK_SCRIPT.encode()).decode()
+        self.vm.run(f"mkdir -p {root}{os.path.dirname(CI_IRONFLOCK)} && echo {data} | base64 -d > {root}{CI_IRONFLOCK}"
+                    f" && chmod 755 {root}{CI_IRONFLOCK}")
+        for unit, env in dropins.items():
+            d = f"{root}/etc/systemd/system/{unit}.d"
+            self.vm.run(f"mkdir -p {d} && printf '[Service]\\nEnvironment=%s\\n' {shlex.quote(env)} > {d}/ironflockos-ci.conf")
+
+    def stage_appliance(self, name, exits):
+        """A staging of the appliance's install on the IRONFLOCKOS partition, as
+        `ironflock appliance install --replace-os` makes one (ADR-0024, section
+        5), and how the runs of CI_IRONFLOCK end."""
+        self.vm.run(f"mkdir -p {ACCESS_CI} && rm -f {ACCESS_CI}/runs {ACCESS_CI}/args"
+                    f" && printf '{exits}\\n' > {ACCESS_CI}/exits")
+        self.vm.run("mkdir -p /boot/efi/appliance"
+                    f" && printf '# the test: {name}\\narg=--version\\narg=1.6.60\\narg=--no-tls\\n'"
+                    " > /boot/efi/appliance/install.conf"
+                    f" && printf 'LICENSE_KEY={CI_LICENSE_KEY}\\n' > /boot/efi/appliance/license.env && sync")
+
+    def setup_state(self):
+        out = self.vm.run(f"cat {self.SETUP_STATE}")
+        return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+    def wait_setup(self, state):
+        try:
+            self.wait_for(f"grep -qx state={state} {self.SETUP_STATE}", 180, f"the appliance's install to be {state}")
+        except TestFailure as e:
+            raise TestFailure(f"{e}\n{self.explain('ironflockos-appliance-setup.service')}") from None
+        return self.setup_state()
+
+    def appliance_setup(self):
+        """ADR-0024, sections 5 to 7: the appliance's install staged on the
+        IRONFLOCKOS partition, run by ironflockos-appliance-setup with the test's
+        stand-in for ironflock (CI_IRONFLOCK): a good run (the staged
+        arguments after the image's, done, no key left on the partition), a
+        key the cloud refuses (given up at once, the key in license.env on
+        /data), no network (three attempts, then given up), and, under KVM, a
+        power loss in the middle of an attempt (the next boot counts it, and
+        the next attempt finishes). SSH works after each. Nothing of it stays
+        for the rest of the test."""
+        self.vm.run("test ! -e /opt/ironflock/license.env && test ! -e /etc/ironflockos/appliance.conf")
+        self.put_ci_ironflock("", {"ironflockos-appliance-setup.service":
+                                   f'IRONFLOCKOS_IRONFLOCK={CI_IRONFLOCK} "IRONFLOCKOS_APPLIANCE_SETUP_WAITS=1 1"'})
+        self.vm.run("systemctl daemon-reload")
+        try:
+            self.stage_appliance("a good run", "0")
+            # Ready once it has decided: the install runs after that.
+            self.vm.run("systemctl start ironflockos-appliance-setup.service", timeout=180)
+            state = self.wait_setup("done")
+            if state.get("attempt") != "1" or state.get("exit") != "0":
+                raise TestFailure(f"the good run's state: {state}")
+            args = self.vm.run(f"cat {ACCESS_CI}/args").strip()
+            want = "appliance install --yes --json --license-file /boot/efi/appliance/license.env --version 1.6.60 --no-tls"
+            if args != want:
+                raise TestFailure(f"the install ran as `{args}`, expected `{want}`")
+            self.vm.run(f"test ! -e /boot/efi/appliance && ! grep -rqs {CI_LICENSE_KEY} /boot/efi")
+            got = self.vm.run(f"stat -c %a {self.SETUP_STATE} /data/ironflockos/appliance-setup/result.json").split()
+            if got != ["644", "600"]:
+                raise TestFailure(f"the state and the result have modes {got}, expected 644 and 600")
+            self.vm.run("grep -q ironflockos-ci /data/ironflockos/appliance-setup/result.json")
+            self.ssh_access_works("after the appliance's install")
+            # A license key the cloud refuses: exit 3 ends it at once.
+            self.stage_appliance("a key the cloud refuses", "3")
+            self.vm.run("systemctl start ironflockos-appliance-setup.service", timeout=180)
+            state = self.wait_setup("gave-up")
+            self.vm.run(f"test \"$(cat {ACCESS_CI}/runs)\" = 1")
+            if state.get("exit") != "3" or "exit code 3" not in state.get("reason", ""):
+                raise TestFailure(f"the refused key's state: {state}")
+            self.vm.run(f"test \"$(cat /opt/ironflock/license.env)\" = LICENSE_KEY={CI_LICENSE_KEY}"
+                        " && test \"$(stat -c %a /opt/ironflock/license.env)\" = 600")
+            self.vm.run("test ! -e /boot/efi/appliance && test -e /data/ironflockos/appliance-setup/staged/install.conf"
+                        " && test \"$(stat -c %a /data/ironflockos/appliance-setup/staged)\" = 700")
+            self.vm.run("systemctl reset-failed ironflockos-appliance-setup.service")
+            self.ssh_access_works("after the appliance's install gave up")
+            # No network: three attempts, then it gives up.
+            self.stage_appliance("no network", "1\\n1\\n1")
+            self.vm.run("systemctl start ironflockos-appliance-setup.service", timeout=180)
+            state = self.wait_setup("gave-up")
+            self.vm.run(f"test \"$(cat {ACCESS_CI}/runs)\" = 3")
+            if state.get("attempt") != "3" or not state.get("reason", "").startswith("attempt 3 of 3 ended with exit code 1"):
+                raise TestFailure(f"the state without network: {state}")
+            self.vm.run("systemctl reset-failed ironflockos-appliance-setup.service")
+            if self.vm.accel != "tcg":
+                self.setup_power_loss()
+        finally:
+            self.vm.run("systemctl stop ironflockos-appliance-setup.service; "
+                        "rm -rf /etc/systemd/system/ironflockos-appliance-setup.service.d /boot/efi/appliance "
+                        f"/data/ironflockos/appliance-setup /opt/ironflock/license.env {ACCESS_CI} {CI_IRONFLOCK}; "
+                        "systemctl daemon-reload; systemctl reset-failed ironflockos-appliance-setup.service; sync",
+                        check=False)
+
+    def setup_power_loss(self):
+        """An attempt cut short by a power loss (sysrq b: no sync, no
+        shutdown) counts: the boot after it runs the next attempt, which
+        finishes; the machine boots and SSH works."""
+        self.stage_appliance("a power loss", "sleep\\n0")
+        self.vm.run("systemctl start ironflockos-appliance-setup.service", timeout=180)
+        self.wait_for(f"grep -qx state=installing {self.SETUP_STATE} && test \"$(cat {ACCESS_CI}/runs)\" = 1", 120,
+                      "the first attempt to run")
+        starts = self.vm.kernel_starts()
+        self.vm._send("echo b > /proc/sysrq-trigger\r")
+        self.vm.wait_shell(self.boot_timeout, starts)
+        self.wait_running()
+        state = self.wait_setup("done")
+        if state.get("attempt") != "2":
+            raise TestFailure(f"after the power loss the install ended as attempt {state.get('attempt')}, expected 2")
+        self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-appliance-setup"
+                    " | grep -q 'attempt 1 of 3 was cut short'")
+        self.vm.run(f"test \"$(cat {ACCESS_CI}/runs)\" = 2 && test ! -e /boot/efi/appliance")
+        self.ssh_access_works("after a power loss during the appliance's install")
+
+    def appliance_trial(self):
+        """ADR-0024, sections 3 and 4, with an appliance whose device never
+        connects on the new slot: with appliance.conf on /data, the update into
+        slot A gets the trial mark from slot B's post-install; slot A's first
+        boot restores the host part (the test's stand-in for `ironflock
+        appliance restore-host`) before Docker starts; after the trial's window
+        (shortened by a drop-in) the trial marks A bad and restarts the
+        machine, which comes up on slot B, once. Nothing of it stays."""
+        if self.booted() != "B":
+            raise TestFailure(f"the appliance's trial starts on slot {self.booted()}, expected B")
+        self.vm.run("test ! -e /etc/ironflockos/appliance.conf")
+        enrolled = self.vm.run("test -e /opt/ironflock/device-agent/enrolled && echo yes || echo no").strip()
+        dropins = {"ironflockos-appliance-host.service": f"IRONFLOCKOS_IRONFLOCK={CI_IRONFLOCK}",
+                   "ironflockos-appliance-trial.service": f"IRONFLOCKOS_APPLIANCE_TRIAL_SECONDS={APPLIANCE_TRIAL}"}
+        mnt = "/run/ironflockos-ci-slot-a"
+        try:
+            # The agent's mark that it is enrolled: the test .flock's agent
+            # never reaches a platform to write it.
+            self.vm.run(f"touch /opt/ironflock/device-agent/enrolled && mkdir -p {ACCESS_CI}"
+                        " && printf 'install-dir=/opt/ironflock\\n' > /data/ironflockos/appliance.conf")
+            self.put_ci_ironflock("", dropins)
+            self.vm.run("systemctl daemon-reload")
+            self.install_bundle()
+            primary = self.rauc_status().get("boot_primary")
+            if primary != "rootfs.0":
+                raise TestFailure(f"after the install the primary slot is {primary}, expected rootfs.0")
+            self.vm.run(f"mkdir -p {mnt} && mount /dev/disk/by-partlabel/rootfs-a {mnt}")
+            try:
+                mark = self.vm.run(f"cat {mnt}/var/lib/ironflockos/appliance-trial").split()
+                if "from=B" not in mark:
+                    raise TestFailure(f"slot A's trial mark from the post-install: {mark}")
+                self.vm.run(f"test ! -e {mnt}/var/lib/ironflockos/appliance-host")
+                self.put_ci_ironflock(mnt, dropins)
+            finally:
+                self.vm.run(f"umount {mnt} && rmdir {mnt}")
+            self.vm.reboot(self.boot_timeout)
+            starts = self.vm.kernel_starts()
+            if self.booted() != "A":
+                raise TestFailure(f"booted {self.booted()} after the update, expected A")
+            # The host part, before Docker.
+            self.wait_for("test -s /var/lib/ironflockos/appliance-host", 120, "slot A's host part")
+            self.vm.run(f"grep -qx 'appliance restore-host --install-dir /opt/ironflock' {ACCESS_CI}/args")
+            done = int(self.vm.run("systemctl show -P ExecMainExitTimestampMonotonic ironflockos-appliance-host.service"))
+            docker = int(self.vm.run("systemctl show -P ExecMainStartTimestampMonotonic docker.service"))
+            if not 0 < done <= docker:
+                raise TestFailure(f"the host part ended at {done} µs, Docker started at {docker} µs")
+            self.vm.run("systemctl is-active ironflockos-appliance-trial.service"
+                        " && test -e /var/lib/ironflockos/appliance-trial")
+            # The trial's restart.
+            self.vm.wait_shell(self.boot_timeout + APPLIANCE_TRIAL + 180, starts)
+            self.wait_running()
+            if self.booted() != "B":
+                raise TestFailure(f"booted {self.booted()} after the trial, expected B")
+            status = self._slots().get("rootfs.0", {}).get("boot_status")
+            if status != "bad":
+                raise TestFailure(f"slot A is {status} after the trial, expected bad")
+            self.vm.run("journalctl -b -1 --no-pager -o cat -u ironflockos-appliance-trial"
+                        " | grep -q 'this slot is marked bad and the machine restarts into rootfs.1'")
+            self.vm.run("test ! -e /var/lib/ironflockos/appliance-trial")
+        finally:
+            self.vm.run("rm -rf /data/ironflockos/appliance.conf /var/lib/ironflockos/appliance-host "
+                        f"{ACCESS_CI} {CI_IRONFLOCK} "
+                        + " ".join(f"/etc/systemd/system/{unit}.d" for unit in dropins)
+                        + ("" if enrolled == "yes" else " /opt/ironflock/device-agent/enrolled")
+                        + f"; umount {mnt} 2>/dev/null; rmdir {mnt} 2>/dev/null; systemctl daemon-reload",
+                        check=False)
+
     def network_profile(self):
         """Network profiles from the IRONFLOCKOS partition (ADR-0016, docs/build.md
         "Network profiles"): a profile for a static address goes to the
@@ -2172,12 +2472,15 @@ class Runner:
         if copy.get("device_key") != "4713" or copy.get("name") != OTHER_FLOCK_NAME:
             raise TestFailure(f"the agent's .flock is not the other device's: device_key {copy.get('device_key')!r}")
         self.vm.run("systemctl is-enabled ironflock-device-agent.service")
+        # ADR-0023: the access of ssh-access.conf is no .flock's: it stays.
+        self.ssh_access_works("enrolled with another device's .flock")
 
         rc, out = self.exit_code(f"ironflock agent configure -c {first} --yes </dev/null", timeout=300)
         if rc != 0:
             raise TestFailure(f"agent configure -c back to the first device ended with {rc}:\n{out}")
         self.vm.run(f"! id {OTHER_OWNER} && test ! -e /etc/sudoers.d/ironflock-{OTHER_OWNER}")
         self.enrolled(first=False)
+        self.ssh_access_works("enrolled with the first device's .flock again")
         self.vm.run(f"rm -f {first} {other} {key} {key}.pub")
 
     def nvidia(self):
@@ -2253,6 +2556,7 @@ class Runner:
         # The app's data of the first boot: /apps is on /data.
         self.apps_on_data()
         self.vm.run("grep -qx ironflockos-test /apps/prod/ironflockos-test/data.txt")
+        self.ssh_access_works("after a reboot")
         if getattr(self, "profile_seeded", None):
             try:
                 self.static_profile_taken()
@@ -2347,6 +2651,12 @@ class Runner:
             self.enrolled(first=False)
         if self.vm.run("ssh-keygen -lf /data/etc/ssh/ssh_host_ed25519_key.pub").strip() != self.host_key:
             raise TestFailure("the SSH host key changed with the update")
+        # ADR-0023: the new root slot has the account of ssh-access.conf again,
+        # with the uid its home on /data belongs to.
+        self.vm.run("journalctl -b --no-pager -o cat -u ironflockos-ssh-access"
+                    f" | grep -qx 'ssh-access: created the account {ACCESS_USER}'")
+        self.vm.run(f"[ \"$(id -u {ACCESS_USER})\" = \"$(stat -c %u /home/{ACCESS_USER})\" ]")
+        self.ssh_access_works("in slot B, after the update")
         # Before the agent's mark the reset would run in a system that has
         # not proven itself (or at the restart not in it at all).
         self.snapshot("on-trial")
@@ -2988,6 +3298,12 @@ class Runner:
         boots = self.vm.run("journalctl --list-boots --no-pager | grep -cE '^ *-?[0-9]+ '").strip()
         if boots != "1":
             raise TestFailure(f"the journal holds {boots} boots after the reset, expected only this one")
+        # The SSH access of ssh-access.conf (ADR-0023) went with /data: no
+        # account, no rule, no keys; keep-network does not keep it.
+        self.vm.run(f"! id {ACCESS_USER} && test ! -e /data/ironflockos/ssh-access.conf"
+                    " && test ! -e /etc/sudoers.d/ironflockos-ssh-access"
+                    " && test -z \"$(ls -A /run/ironflockos/ssh-access 2>/dev/null)\""
+                    " && journalctl -b --no-pager -o cat -u ironflockos-ssh-access | grep -qx 'ssh-access: none'")
         if self.flock:
             self.vm.run(f"! id {TEST_OWNER} && test ! -e /etc/sudoers.d/ironflock-{TEST_OWNER} && test ! -e /home/{TEST_OWNER}")
             self.enrolled(first=True, owner=RESET_OWNER, name=RESET_FLOCK_NAME, flock=new_flock)
@@ -3619,6 +3935,7 @@ def main():
     os.truncate(disk, size)
     set_test_cmdline(disk, workdir, debug_cmdline(arch))
     flock = None if args.no_flock else put_test_flock(disk, workdir)
+    access_key = put_test_ssh_access(disk, workdir)
 
     serve_dir = os.path.join(workdir, "http")
     os.makedirs(serve_dir, exist_ok=True)
@@ -3635,12 +3952,15 @@ def main():
     vm = VM(arch, disk, workdir, accel, secure_boot=args.secure_boot)
     runner = Runner(vm, conf, image_id, port, args.docker_image_tar, boot_timeout, flock=flock,
                     requests=server.requests, captured=os.path.join(workdir, "captured"))
+    runner.access_key = access_key
     ok = False
     try:
         vm.start(conf["QEMU_SYSTEM"], port)
         runner.step("first boot: boot chain, Secure Boot "
                     + ("on" if args.secure_boot else "off")
                     + ", partitions, /data, identity, SSH, RAUC, Docker, fwupd", runner.first_boot)
+        runner.step("SSH access without a .flock: ssh-access.conf from IRONFLOCKOS, login with sudo, a refused file",
+                    runner.ssh_access)
         runner.step("ironflock: /usr/bin/ironflock, status, refusals, a .flock that is not accepted",
                     runner.ironflock_cli)
         runner.step("ironflock os as written: rollback refuses, update refuses a catalog IronFlock did not sign, "
@@ -3655,6 +3975,8 @@ def main():
         runner.step("confinement: AppArmor on, Docker's profile on containers, chronyd under its profile",
                     runner.confinement)
         runner.step("filesystem check: the boot repairs what a preen refuses", runner.fsck_repair)
+        runner.step("appliance install staged on IRONFLOCKOS: a good run, a refused key, no network"
+                    + ("" if accel == "tcg" else ", a power loss") + "; SSH after each", runner.appliance_setup)
         runner.step("time: chrony, PTP from ptp.conf as chrony's source", runner.time_sync)
         runner.step("proxy: proxy.conf to Docker, the agent and chrony", runner.proxy)
         runner.step("trusted CAs: a corporate chain refused, its CAs as ca.crt on IRONFLOCKOS for the next boot",
@@ -3695,6 +4017,10 @@ def main():
                 runner.step("fallback: an untested slot A falls back to B", runner.fallback)
                 runner.step("os rollback refuses the slot that was tried and not marked good",
                             runner.rollback_after_fallback)
+                # One install and two boots more, and the trial's window.
+                if accel != "tcg" and flock:
+                    runner.step("appliance: its host part on the new slot before Docker; a slot where it does not "
+                                "come up goes back to the old one, once", runner.appliance_trial)
                 runner.step("crash: restarts by itself on a proven slot, on record on /data", runner.crash_offline)
                 # A download of 0.7 GB and one boot: amd64-efi base under KVM.
                 if accel != "tcg" and image_id == OLD_RELEASE[1]:
