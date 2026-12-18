@@ -245,6 +245,10 @@ whole run.
   0.20.0 or later; on a running system, `/usr/lib/ironflockos/appliance-setup` (the staged
   install) and `/usr/lib/ironflockos/appliance-host` (the restore and the trial) exist. An
   older image ignores the folder and never restores the host part.
+- **The image's own `ironflock`** (`IRONFLOCK_VERSION` in `profiles/base/versions`) is 2.8.0
+  or later: an older one does not know `restore-host` and ends with 2, and refuses the
+  arguments of a staged install. The QEMU test checks that the image's `ironflock` has the
+  command.
 - **`appliance install` on IronFlockOS** writes `appliance.conf` (section 2), gives its units
   `/usr/bin/ironflock`, and keeps everything `restore-host` needs on `/data`. As the
   first-boot service runs it: it reads no terminal (`--yes --json`), takes the key from
