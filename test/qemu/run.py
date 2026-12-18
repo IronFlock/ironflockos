@@ -2379,7 +2379,10 @@ esac
         that is not JSON (exit code 4) and leaves it where it is. Enrolled: such
         a .flock, the newest on the IRONFLOCKOS partition, is kept as .rejected
         and the enrolment takes the agent's copy; agent configure -c refuses
-        while a factory reset is requested, and with a proxy flag."""
+        while a factory reset is requested, and with a proxy flag. It has the
+        command that remakes an appliance's host part on a new root slot
+        (ADR-0024): on a folder without an appliance it ends with 3, not with
+        the 2 of an ironflock that does not know it."""
         where = self.vm.run("command -v ironflock").strip()
         if where != "/usr/bin/ironflock":
             raise TestFailure(f"ironflock is {where!r}, not /usr/bin/ironflock")
@@ -2388,6 +2391,9 @@ esac
         version = self.vm.run("ironflock version </dev/null 2>/dev/null | cat").split()
         if "init_version" in image or version[:1] != ["ironflock"] or version[1:2] != [image.get("ironflock_version")]:
             raise TestFailure(f"ironflock version says {' '.join(version)!r}; image.json: {image}")
+        rc, out = self.exit_code("/usr/bin/ironflock appliance restore-host --install-dir /run/ironflockos-ci-no-appliance </dev/null")
+        if rc != 3 or "holds no installed appliance" not in out:
+            raise TestFailure(f"ironflock appliance restore-host on a folder without an appliance ended with {rc}, expected 3:\n{out}")
 
         osr = self.vm.run("cat /etc/os-release").splitlines()
         image_version = next((line.split("=", 1)[1].strip('"') for line in osr if line.startswith("IMAGE_VERSION=")), None)
