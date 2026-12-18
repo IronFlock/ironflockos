@@ -30,3 +30,49 @@ vulnerabilities:
       - "usr/libexec/docker/cli-plugins/docker-compose"
     statement: "golang.org/x/net < 0.62.0 in docker-compose 5.8.1, but the vulnerable package golang.org/x/net/html is not in the binary; no compose release with x/net 0.62.0 yet"
     expired_at: 2027-01-05
+  # The six Go advisories of 2026-12 (GO-2026-7037, 7038, 7039, 7049, 7051,
+  # 7052), fixed in Go 1.27.5 and golang.org/x/net 0.64.0. Docker CE 29.10.2
+  # has both; buildx 0.39.0 (and 0.39.1) and compose 5.8.1, the newest in
+  # Docker's repository on 2026-12-17, are built with Go 1.27.4 and x/net 0.62
+  # and 0.60. Unlike the finding above, the vulnerable functions are in both
+  # binaries (govulncheck -mode=binary). Both are command line clients that run
+  # for one command and serve nobody: five of the six let a server they talk to
+  # use up the command's CPU or memory. The first buildx and compose builds
+  # with Go >= 1.27.5 and x/net >= 0.64 are taken when they are in the
+  # repository.
+  - id: CVE-2026-97044
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "CPU use on a long, invalid Unicode host name; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05
+  - id: CVE-2026-97047
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "CPU use on an answer with very many HTTP trailers; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05
+  - id: CVE-2026-97048
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "memory use on a crafted Content-Type or Content-Disposition header; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05
+  - id: CVE-2026-97049
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "memory held by long Content-Disposition headers of multipart parts; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05
+  - id: CVE-2026-97050
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "CPU and memory use on crafted JSON; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05
+  - id: CVE-2026-97053
+    paths:
+      - "usr/libexec/docker/cli-plugins/docker-buildx"
+      - "usr/libexec/docker/cli-plugins/docker-compose"
+    statement: "an https:// proxy can see an HTTPS request when the same command sent an http:// request to the same host through it before; no buildx or compose release with the fix yet"
+    expired_at: 2027-01-05

@@ -1,0 +1,272 @@
+#!/bin/bash
+# SSH access without a .flock (ADR-0023): the user and the public keys of
+# ssh-access.conf, for a machine installed without a .flock.
+#
+# /etc/ironflockos/ssh-access.conf (-> /data/ironflockos/ssh-access.conf, a
+# device setting, root only):
+#   user=<name>          the user, 1 to 32 of a-z 0-9 _ -, beginning with a-z
+#   key=<entry>          one line of authorized_keys, 1 to 100 of them
+# blank lines and # comments besides; nothing else.
+#
+# Without an argument (ironflockos-ssh-access.service, at every boot before
+# enroll) it first takes an ssh-access.conf from the IRONFLOCKOS partition,
+# where ironflock os install puts it: that one replaces the device's and
+# leaves the partition; one it refuses is renamed to ssh-access.conf.refused.
+# Then it applies the device's file: the account (created with a locked
+# password when the slot has none: every new root slot), the keys in
+# /run/ironflockos/ssh-access/<user>, which sshd reads besides the user's own
+# authorized_keys, and the sudo rule /etc/sudoers.d/ironflockos-ssh-access.
+# Without the file the keys and the rule go; the account stays.
+#
+#   ssh-access check FILE   whether FILE would be taken: exit 0, or 1 with
+#                           the reason on stderr; nothing changes.
+set -uo pipefail
+export LC_ALL=C
+
+# IRONFLOCKOS_ESP, IRONFLOCKOS_RUN, IRONFLOCKOS_SSH_ACCESS_CONF, IRONFLOCKOS_SSH_ACCESS_KEYS,
+# IRONFLOCKOS_SUDOERS, IRONFLOCKOS_HOME, IRONFLOCKOS_SCREEN_MESSAGE: for the unit tests only.
+esp=${IRONFLOCKOS_ESP:-/boot/efi}
+run=${IRONFLOCKOS_RUN:-/run/ironflockos}
+conf=${IRONFLOCKOS_SSH_ACCESS_CONF:-/data/ironflockos/ssh-access.conf}
+keys_dir=${IRONFLOCKOS_SSH_ACCESS_KEYS:-/run/ironflockos/ssh-access}
+rule=${IRONFLOCKOS_SUDOERS:-/etc/sudoers.d/ironflockos-ssh-access}
+homes=${IRONFLOCKOS_HOME:-/home}
+screen_message=${IRONFLOCKOS_SCREEN_MESSAGE:-/usr/lib/ironflockos/screen-message}
+
+on_screen() { "$screen_message" "$1" 2>/dev/null || true; }
+
+# check FILE: sets user and keys, or reason and fails.
+check() {
+  local f=$1 size n=0 line entry tmp ok
+  user="" keys=() reason=""
+  local user_at=0 seen=$'\n'
+  if [ ! -f "$f" ]; then
+    reason="it is not a file"
+    return 1
+  fi
+  size=$(wc -c <"$f")
+  if [ "$size" -gt 65536 ]; then
+    reason="it is larger than 64 KiB"
+    return 1
+  fi
+  if [ "$(tr -d '\000' <"$f" | wc -c)" -ne "$size" ]; then
+    reason="it holds a NUL byte"
+    return 1
+  fi
+  if command -v iconv >/dev/null && ! iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1; then
+    reason="it is not UTF-8 text"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    if [ "$n" -eq 1 ]; then line=${line#$'\xef\xbb\xbf'}; fi
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in
+      "" | "#"*) ;;
+      user=*)
+        if [ "$user_at" -ne 0 ]; then
+          reason="line $n: user= is given twice"
+          return 1
+        fi
+        user_at=$n user=${line#user=}
+        ;;
+      key=*)
+        entry=${line#key=}
+        # The same entry twice counts once.
+        case "$seen" in *$'\n'"$entry"$'\n'*) continue ;; esac
+        seen+=$entry$'\n'
+        keys+=("$entry")
+        if [ "${#keys[@]}" -gt 100 ]; then
+          reason="more than 100 keys"
+          return 1
+        fi
+        # sshd reads what ssh-keygen reads, options included.
+        tmp=$(mktemp)
+        printf '%s\n' "$entry" >"$tmp"
+        ok=0
+        ssh-keygen -l -f "$tmp" >/dev/null 2>&1 || ok=1
+        rm -f "$tmp"
+        if [ "$ok" -ne 0 ]; then
+          reason="line $n: the key is not one ssh-keygen reads"
+          return 1
+        fi
+        ;;
+      *)
+        reason="line $n is not user=, key=, a comment or blank"
+        return 1
+        ;;
+    esac
+  done <"$f"
+  if [ "$user_at" -eq 0 ] && [ "${#keys[@]}" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$user_at" -eq 0 ]; then
+    reason="key= without user="
+    return 1
+  fi
+  if [ "${#keys[@]}" -eq 0 ]; then
+    reason="user= without key="
+    return 1
+  fi
+  if [[ ! "$user" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; then
+    reason="the user is not 1 to 32 of a-z 0-9 _ - beginning with a-z"
+    return 1
+  fi
+  if [ "$user" = root ]; then
+    reason="the user is root"
+    return 1
+  fi
+  local uid
+  uid=$(getent passwd "$user" 2>/dev/null | cut -d: -f3)
+  if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -gt 59999 ]; }; then
+    reason="the user $user is an account of the system"
+    return 1
+  fi
+  return 0
+}
+
+# write FILE MODE: standard input into FILE, under another name first.
+write() {
+  (umask 077 && cat >"$1.new") && chmod "$2" "$1.new" && mv -f "$1.new" "$1"
+}
+
+# shred_or_rm FILE: the partition is readable by anyone who holds the disk.
+shred_or_rm() { shred -u "$1" 2>/dev/null || rm -f "$1"; }
+
+# owner_of DIR: the uid DIR belongs to.
+owner_of() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null; }
+
+# account NAME: creates the account when the slot has none, as ironflock
+# creates the user of a .flock: a home, bash, its own group unless a group of
+# the name exists, the uid of a home on /data that no account owns, and no
+# password.
+account() {
+  local name=$1 owner args
+  if getent passwd "$name" >/dev/null 2>&1; then return 0; fi
+  args=(--create-home --shell /bin/bash)
+  if getent group "$name" >/dev/null 2>&1; then args+=(--no-user-group); else args+=(--user-group); fi
+  owner=$(owner_of "$homes/$name")
+  if [[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" -ge 1000 ] && [ "$owner" -le 59999 ] &&
+    ! getent passwd "$owner" >/dev/null 2>&1; then
+    args+=(--uid "$owner")
+  fi
+  useradd "${args[@]}" "$name" || return 1
+  passwd --lock "$name" >/dev/null || return 1
+  echo "ssh-access: created the account $name"
+}
+
+# without: no access of this file: no keys in /run, no sudo rule.
+without() {
+  local f
+  for f in "$keys_dir"/*; do
+    if [ -e "$f" ]; then rm -f "$f"; fi
+  done
+  rm -f "$rule"
+}
+
+# grant: the account, the keys and the sudo rule of user and keys.
+grant() {
+  local bad=0 f
+  account "$user" || {
+    echo "ssh-access: could not create the account $user" >&2
+    bad=1
+  }
+  mkdir -p "$keys_dir" && chmod 0755 "$keys_dir" || bad=1
+  for f in "$keys_dir"/*; do
+    if [ -e "$f" ] && [ "$f" != "$keys_dir/$user" ]; then rm -f "$f"; fi
+  done
+  printf '%s\n' "${keys[@]}" | write "$keys_dir/$user" 0644 || {
+    echo "ssh-access: could not write the keys of $user" >&2
+    bad=1
+  }
+  # A name with a dot is one sudo does not read: the rule is checked there.
+  if printf '# The user of /etc/ironflockos/ssh-access.conf (ADR-0023).\n%s ALL=(ALL) NOPASSWD:ALL\n' "$user" |
+    write "$rule.new-rule" 0440 && visudo -cqf "$rule.new-rule" >/dev/null; then
+    mv -f "$rule.new-rule" "$rule" || bad=1
+  else
+    rm -f "$rule.new-rule"
+    echo "ssh-access: could not write the sudo rule of $user" >&2
+    bad=1
+  fi
+  echo "ssh-access: user $user: ${#keys[@]} keys, sudo without a password"
+  return "$bad"
+}
+
+case "${1:-}" in
+  check)
+    if [ "$#" -ne 2 ]; then
+      echo "usage: ssh-access check FILE" >&2
+      exit 2
+    fi
+    if check "$2"; then exit 0; fi
+    echo "ssh-access: $reason" >&2
+    exit 1
+    ;;
+  "") ;;
+  *)
+    echo "usage: ssh-access [check FILE]" >&2
+    exit 2
+    ;;
+esac
+
+rc=0
+# A factory reset (ADR-0015) says in factory-reset-hold what to do with the
+# IRONFLOCKOS partition's files meanwhile: "wait" and "gave-up", leave them;
+# "copy", take them and leave them there for the reset still to come. Without
+# /data (ironflockos-data-missing) the partition's file is applied as it is
+# and left there: what the device keeps now does not last.
+hold=$(cat "$run/factory-reset-hold" 2>/dev/null || true)
+if [ "$hold" = gave-up ]; then hold="wait"; fi
+source=$conf
+incoming=$esp/ssh-access.conf
+if [ -f "$incoming" ] && [ "$hold" = wait ]; then
+  echo "ssh-access: a factory reset waits: the IRONFLOCKOS partition's ssh-access.conf waits for it"
+elif [ -f "$incoming" ]; then
+  if ! check "$incoming"; then
+    mv -f "$incoming" "$incoming.refused" 2>/dev/null || true
+    echo "ssh-access: refused ssh-access.conf: $reason; renamed to ssh-access.conf.refused" >&2
+    on_screen "The SSH access file ssh-access.conf was refused: $reason."
+    rc=1
+  elif [ -e "$run/data-missing" ]; then
+    source=$incoming
+    echo "ssh-access: no /data: ssh-access.conf of the IRONFLOCKOS partition is applied and left there"
+  else
+    if [ -z "$user" ]; then
+      rm -f "$conf"
+      taken="no access"
+    else
+      mkdir -p "$(dirname "$conf")"
+      {
+        printf '# Taken from the IRONFLOCKOS partition %s (ADR-0023).\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf 'user=%s\n' "$user"
+        printf 'key=%s\n' "${keys[@]}"
+      } | write "$conf" 0600
+      taken="user $user, ${#keys[@]} keys"
+    fi
+    if [ "$hold" = copy ]; then
+      echo "ssh-access: took ssh-access.conf from the IRONFLOCKOS partition and left it there for the factory reset still to come: $taken"
+    else
+      shred_or_rm "$incoming"
+      echo "ssh-access: took ssh-access.conf from the IRONFLOCKOS partition: $taken"
+    fi
+  fi
+fi
+
+if [ ! -e "$source" ]; then
+  without
+  echo "ssh-access: none"
+elif ! check "$source"; then
+  # A device file edited by hand into one the image refuses: no access of
+  # it, until it is mended.
+  without
+  echo "ssh-access: $source is not taken: $reason; no SSH access of it" >&2
+  rc=1
+elif [ -z "$user" ]; then
+  without
+  echo "ssh-access: none"
+else
+  grant || rc=1
+fi
+exit "$rc"

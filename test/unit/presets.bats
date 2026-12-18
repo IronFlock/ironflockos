@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # First-boot presets (systemd applies them on every slot's first boot and
-# enables what none names): the units of the proxy, the trusted CAs, the network profiles and
-# the apps' data are named on purpose, enabled in the image, and masked on the
-# installer stick.
+# enables what none names): the units of the proxy, the trusted CAs, the network profiles,
+# the apps' data, the SSH access and the appliance are named on purpose,
+# enabled in the image, and masked on the installer stick.
 
 repo="$BATS_TEST_DIRNAME/../.."
 preset="$repo/overlay/usr/lib/systemd/system-preset/10-ironflockos-device.preset"
@@ -10,7 +10,8 @@ units="$repo/overlay/usr/lib/systemd/system"
 customize="$repo/build/customize.sh"
 
 device_units="ironflockos-proxy.service ironflockos-proxy.path ironflockos-ca.service ironflockos-ca.path ironflockos-network-profiles.service
-  ironflockos-network-profiles-trial.service ironflockos-apps-check.service"
+  ironflockos-network-profiles-trial.service ironflockos-apps-check.service ironflockos-ssh-access.service
+  ironflockos-appliance-host.service ironflockos-appliance-trial.service ironflockos-appliance-setup.service"
 
 @test "each of these units has its preset line, and each preset line its unit" {
   for u in $device_units; do

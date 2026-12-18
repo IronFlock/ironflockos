@@ -403,8 +403,9 @@ clean_slot() {
     fi
   done
   # The enrollment: the sudo rule, the agent's unit, the mark that the slot is
-  # enrolled.
-  rm -f "$r"/etc/sudoers.d/ironflock-* || bad=1
+  # enrolled. The sudo rule of ssh-access.conf (ADR-0023), whose file on
+  # /data goes with the reset.
+  rm -f "$r"/etc/sudoers.d/ironflock-* "$r/etc/sudoers.d/ironflockos-ssh-access" || bad=1
   rm -rf "$r/etc/systemd/system/ironflock-device-agent.service" \
     "$r/etc/systemd/system/ironflock-device-agent.service.d" "$r/etc/systemd/system/ironflock.slice" \
     "$r"/etc/systemd/system/*.wants/ironflock-device-agent.service || bad=1

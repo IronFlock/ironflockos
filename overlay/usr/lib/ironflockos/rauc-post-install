@@ -10,7 +10,9 @@
 #   /etc/nv_boot_control.conf, and tegra-capsule stages NVIDIA's boot
 #   firmware capsule when the slot needs firmware its boot chain lacks, or
 #   refuses the slot when that cannot be done (WP-6.5); on the EFI targets a
-#   boot script staged for a trial is cancelled (ADR-0022);
+#   boot script staged for a trial is cancelled (ADR-0022); on a machine with
+#   an IronFlock appliance the slot is marked for the appliance's trial
+#   (ADR-0024);
 # - a Raspberry Pi boot partition (class boot, WP-5.2) gets a cmdline.txt
 #   that mounts its own root slot: the bundle's names slot A.
 set -eu
@@ -24,6 +26,8 @@ cmdline_tool=${IRONFLOCKOS_RPI_CMDLINE:-/usr/lib/ironflockos/rpi-cmdline}
 extlinux_tool=${IRONFLOCKOS_TEGRA_EXTLINUX:-/usr/lib/ironflockos/tegra-extlinux}
 capsule_tool=${IRONFLOCKOS_TEGRA_CAPSULE:-/usr/lib/ironflockos/tegra-capsule}
 boot_script_tool=${IRONFLOCKOS_BOOT_SCRIPT:-/usr/lib/ironflockos/boot-script}
+appliance_conf=${IRONFLOCKOS_APPLIANCE_CONF:-/etc/ironflockos/appliance.conf}
+appliance_trial=/var/lib/ironflockos/appliance-trial
 
 fail() {
   echo "rauc-post-install: $*" >&2
@@ -64,6 +68,14 @@ for i in ${RAUC_TARGET_SLOTS:-}; do
       if [ -s "$reset_state" ]; then
         { mkdir -p "$mnt$(dirname "$reset_state")" && cp -p "$reset_state" "$mnt$reset_state"; } ||
           echo "rauc-post-install: could not carry $reset_state to slot $i" >&2
+      fi
+      # The appliance's trial (ADR-0024, section 4): the new slot goes back
+      # to this one when the appliance does not come up on it. Never a
+      # reason to fail.
+      if [ -e "$appliance_conf" ]; then
+        { mkdir -p "$mnt$(dirname "$appliance_trial")" &&
+          printf 'from=%s\nwritten=%s\n' "${RAUC_CURRENT_BOOTNAME:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$mnt$appliance_trial"; } ||
+          echo "rauc-post-install: could not mark slot $i for the appliance's trial" >&2
       fi
       extlinux=""
       if [ -f "$mnt/boot/extlinux/extlinux.conf" ]; then

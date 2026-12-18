@@ -1,0 +1,359 @@
+#!/bin/bash
+# The appliance's install on the first boot (ADR-0024, sections 5 to 7):
+# `ironflock appliance install` with the options that `ironflock appliance
+# install --replace-os` staged in the folder appliance on the IRONFLOCKOS
+# partition:
+#   install.conf   arg=<value> lines, the install's arguments in their order
+#   license.env    the license key, LICENSE_KEY=<key> (optional)
+#   <name>         files the arguments name as /boot/efi/appliance/<name>
+#
+# ironflockos-appliance-setup.service runs this at every boot while there is
+# a staging or a state. It tells systemd it is ready once it has decided what
+# to do and said it on the splash; the attempts run after that, beside the
+# rest of the system. Three attempts, each counted before it starts, so that
+# one cut short by a power loss counts too; 2 and then 10 minutes between
+# them; exit 2, 3 or 4 of ironflock (usage, precondition, declined) give up
+# at once. Done: the staging is shredded, the key is in the install
+# directory's license.env, where ironflock put it. Given up: the staging is
+# kept in /data/ironflockos/appliance-setup/staged, the key goes into the
+# install directory's license.env, the staging leaves the partition, and the
+# reason is said, on the splash at every later boot too while no appliance
+# is installed. Never a restart, never a loop: SSH and the agent run on
+# whatever happens here.
+#
+# /data/ironflockos/appliance-setup/state, readable by anyone (over SSH):
+# state=waiting|installing|done|gave-up, attempt, attempts, staged (the
+# SHA-256 of install.conf), updated, next, exit, reason. result.json (root
+# only) is what the last attempt printed.
+set -uo pipefail
+export LC_ALL=C
+
+# IRONFLOCKOS_ESP, IRONFLOCKOS_RUN, IRONFLOCKOS_APPLIANCE_SETUP, IRONFLOCKOS_APPLIANCE_CONF,
+# IRONFLOCKOS_INSTALL_DIR, IRONFLOCKOS_IRONFLOCK, IRONFLOCKOS_SCREEN_MESSAGE, IRONFLOCKOS_NOTIFY,
+# IRONFLOCKOS_NM_ONLINE, IRONFLOCKOS_APPLIANCE_SETUP_TIMEOUT: for the unit tests only.
+# IRONFLOCKOS_APPLIANCE_SETUP_WAITS: for the unit and VM tests only.
+esp=${IRONFLOCKOS_ESP:-/boot/efi}
+run=${IRONFLOCKOS_RUN:-/run/ironflockos}
+dir=${IRONFLOCKOS_APPLIANCE_SETUP:-/data/ironflockos/appliance-setup}
+appliance_conf=${IRONFLOCKOS_APPLIANCE_CONF:-/etc/ironflockos/appliance.conf}
+default_install_dir=${IRONFLOCKOS_INSTALL_DIR:-/opt/ironflock}
+ironflock=${IRONFLOCKOS_IRONFLOCK:-/usr/bin/ironflock}
+screen_message=${IRONFLOCKOS_SCREEN_MESSAGE:-/usr/lib/ironflockos/screen-message}
+notify=${IRONFLOCKOS_NOTIFY:-systemd-notify}
+nm_online=${IRONFLOCKOS_NM_ONLINE:-nm-online}
+attempt_timeout=${IRONFLOCKOS_APPLIANCE_SETUP_TIMEOUT:-3h}
+read -r -a waits <<<"${IRONFLOCKOS_APPLIANCE_SETUP_WAITS:-120 600}"
+attempts=3
+
+staging=$esp/appliance
+uuid_re='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+
+say() { echo "appliance-setup: $*"; }
+complain() { echo "appliance-setup: $*" >&2; }
+on_screen() { "$screen_message" "$1" 2>/dev/null || true; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# ready: systemd may go on with the boot (Type=notify); Plymouth quits after
+# it, keeping the last message on the splash. Once, and on every way out.
+is_ready=""
+ready() {
+  if [ -z "$is_ready" ]; then
+    is_ready=yes
+    "$notify" --ready 2>/dev/null || true
+  fi
+}
+trap ready EXIT
+
+# --- the state --------------------------------------------------------------
+
+st_state="" st_attempt=0 st_staged="" st_next="" st_exit="" st_reason=""
+
+load_state() {
+  local line
+  [ -f "$dir/state" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      state=*) st_state=${line#state=} ;;
+      attempt=*) st_attempt=${line#attempt=} ;;
+      staged=*) st_staged=${line#staged=} ;;
+      next=*) st_next=${line#next=} ;;
+      exit=*) st_exit=${line#exit=} ;;
+      reason=*) st_reason=${line#reason=} ;;
+    esac
+  done <"$dir/state"
+  [[ "$st_attempt" =~ ^[0-9]+$ ]] || st_attempt=0
+}
+
+# save_state: written under another name, synced and renamed, so that a
+# power loss leaves the state before or after, never half of it.
+save_state() {
+  mkdir -p "$dir" && chmod 0755 "$dir"
+  {
+    echo "state=$st_state"
+    echo "attempt=$st_attempt"
+    echo "attempts=$attempts"
+    echo "staged=$st_staged"
+    echo "updated=$(now)"
+    if [ "$st_state" = waiting ] && [ -n "$st_next" ]; then echo "next=$st_next"; fi
+    if [ -n "$st_exit" ]; then echo "exit=$st_exit"; fi
+    if [ -n "$st_reason" ]; then echo "reason=$st_reason"; fi
+  } >"$dir/state.new" || return 1
+  chmod 0644 "$dir/state.new"
+  sync "$dir/state.new" 2>/dev/null || sync
+  mv -f "$dir/state.new" "$dir/state"
+  sync "$dir" 2>/dev/null || sync
+}
+
+# --- the staging ------------------------------------------------------------
+
+# parse FILE: sets args, or reason and fails.
+parse() {
+  local f=$1 size n=0 line value flag
+  args=() reason=""
+  size=$(wc -c <"$f")
+  if [ "$size" -gt 65536 ]; then
+    reason="install.conf is larger than 64 KiB"
+    return 1
+  fi
+  if [ "$(tr -d '\000' <"$f" | wc -c)" -ne "$size" ]; then
+    reason="install.conf holds a NUL byte"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    case "$line" in
+      "" | "#"*) continue ;;
+      arg=*) value=${line#arg=} ;;
+      *)
+        if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
+        reason="install.conf: line $n is not arg=, a comment or blank"
+        return 1
+        ;;
+    esac
+    # What the image gives, or what would make the install wait for a
+    # person or leave the machine.
+    for flag in --yes --json --license --license-file --host --hosts --parallel --interactive --help -h; do
+      if [ "$value" = "$flag" ] || [[ "$value" == "$flag="* ]]; then
+        reason="install.conf: line $n: $flag is not for a staged install"
+        return 1
+      fi
+    done
+    args+=("$value")
+    if [ "${#args[@]}" -gt 200 ]; then
+      reason="install.conf has more than 200 arguments"
+      return 1
+    fi
+  done <"$f"
+}
+
+# install_dir: the install directory the arguments name, else the default.
+install_dir() {
+  local i value=$default_install_dir
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+      --install-dir) value=${args[i + 1]:-$value} ;;
+      --install-dir=*) value=${args[i]#--install-dir=} ;;
+    esac
+  done
+  echo "$value"
+}
+
+# staged_key: the license key of the staged license.env, if it is a UUID.
+staged_key() {
+  local line key=""
+  [ -f "$staging/license.env" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line=${line#LICENSE_KEY=}
+    line=${line//[[:space:]\"\']/}
+    if [[ "$line" =~ $uuid_re ]]; then
+      key=$line
+      break
+    fi
+  done <"$staging/license.env"
+  echo "$key"
+}
+
+# remove_staging: every file of the folder overwritten and removed: the
+# partition is readable by anyone who holds the disk.
+remove_staging() {
+  find "$staging" -type f -exec sh -c 'for f; do shred -u "$f" 2>/dev/null || rm -f "$f"; done' sh {} + 2>/dev/null
+  rm -rf "$staging"
+  sync 2>/dev/null || true
+  if [ -e "$staging" ]; then
+    complain "could not remove the staging from the IRONFLOCKOS partition"
+    return 1
+  fi
+}
+
+# --- the ends ---------------------------------------------------------------
+
+finish_done() {
+  st_state="done" st_exit=0 st_reason="" st_next=""
+  save_state
+  remove_staging
+  say "the appliance is installed (attempt $st_attempt of $attempts); the staging left the IRONFLOCKOS partition"
+}
+
+# keep_key KEY DIR: KEY into DIR/license.env, unless that holds a key.
+keep_key() {
+  local key=$1 target=$2/license.env
+  if [ -f "$target" ] && grep -Eq '^LICENSE_KEY=["'"'"']?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}["'"'"']?[[:space:]]*$' "$target"; then
+    say "$target holds a license key already: it stays"
+    return 0
+  fi
+  mkdir -p "$2" || return 1
+  {
+    echo "LICENSE_KEY=$key"
+    if [ -f "$target" ]; then grep -v '^LICENSE_KEY=' "$target"; fi
+  } | (umask 077 && cat >"$target.new") || return 1
+  chmod 0600 "$target.new" && mv -f "$target.new" "$target" || return 1
+  sync "$target" 2>/dev/null || sync
+  say "the staged license key is in $target"
+}
+
+# give_up REASON: no more attempts. What was staged stays on /data and leaves
+# the partition; the key goes where `ironflock appliance install` finds it.
+give_up() {
+  local f key bad=0
+  st_reason=$(printf '%s' "$1" | tr '\n\r' '  ' | cut -c1-300)
+  if [ -d "$staging" ]; then
+    rm -rf "$dir/staged"
+    mkdir -p "$dir/staged" && chmod 0700 "$dir/staged" || bad=1
+    for f in "$staging"/*; do
+      [ -f "$f" ] || continue
+      (umask 077 && cp "$f" "$dir/staged/") && chmod 0600 "$dir/staged/$(basename "$f")" || bad=1
+    done
+    sync "$dir/staged" 2>/dev/null || sync
+    key=$(staged_key)
+    if [ -n "$key" ]; then
+      keep_key "$key" "$(install_dir)" || bad=1
+    fi
+  fi
+  if [ "$bad" -ne 0 ]; then
+    # The staging stays on the partition: the next boot gives up again
+    # with what it could not keep.
+    complain "could not keep the staging on /data; it stays on the IRONFLOCKOS partition"
+    st_state=gave-up
+    save_state
+    return 1
+  fi
+  st_state=gave-up st_next=""
+  save_state
+  if [ -d "$staging" ]; then remove_staging; fi
+  complain "gave up: $st_reason. Log in over SSH and run: sudo ironflock appliance install"
+  on_screen "The appliance's install gave up: $(printf '%s' "$st_reason" | cut -c1-160). Log in over SSH and run: sudo ironflock appliance install"
+}
+
+# --- the boot ---------------------------------------------------------------
+
+load_state
+hold=$(cat "$run/factory-reset-hold" 2>/dev/null || true)
+if [ -n "$hold" ]; then
+  say "a factory reset holds the IRONFLOCKOS partition's files ($hold): the appliance's install waits for a later boot"
+  exit 0
+fi
+if [ -e "$run/data-missing" ]; then
+  say "no /data: the appliance's install waits for a boot with it"
+  exit 0
+fi
+
+if [ ! -f "$staging/install.conf" ]; then
+  if [ "$st_state" = gave-up ] && [ ! -e "$appliance_conf" ]; then
+    complain "the appliance's install gave up: $st_reason"
+    on_screen "The appliance's install gave up: $(printf '%s' "$st_reason" | cut -c1-160). Log in over SSH and run: sudo ironflock appliance install"
+  fi
+  exit 0
+fi
+
+hash=$(sha256sum <"$staging/install.conf" | cut -d' ' -f1)
+# Parsed first: giving up needs the install directory the arguments name.
+parsed=yes
+parse "$staging/install.conf" || parsed=""
+if [ "$st_staged" = "$hash" ]; then
+  case "$st_state" in
+    done)
+      say "the appliance was installed; the staging is removed now"
+      remove_staging
+      exit $?
+      ;;
+    gave-up)
+      # Cut short before the staging left the partition, or it could not be
+      # kept on /data: the same steps again, each of them idempotent.
+      say "the appliance's install gave up; the staging is kept on /data and removed now"
+      give_up "$st_reason"
+      exit 0
+      ;;
+    installing)
+      if [ -e "$appliance_conf" ]; then
+        say "attempt $st_attempt was cut short after the appliance was installed"
+        finish_done
+        exit $?
+      fi
+      complain "attempt $st_attempt of $attempts was cut short (a power loss or a restart)"
+      if [ "$st_attempt" -ge "$attempts" ]; then
+        give_up "the last attempt ($st_attempt of $attempts) was cut short by a power loss or a restart"
+        exit 1
+      fi
+      ;;
+  esac
+else
+  # A new staging: what the one before left goes.
+  rm -rf "$dir/staged" "$dir/result.json"
+  st_state="" st_attempt=0 st_staged=$hash st_next="" st_exit="" st_reason=""
+  say "a staged install of the appliance on the IRONFLOCKOS partition"
+fi
+
+if [ -z "$parsed" ]; then
+  give_up "$reason"
+  exit 1
+fi
+
+cli=("$ironflock" appliance install --yes --json)
+if [ -f "$staging/license.env" ]; then cli+=(--license-file "$staging/license.env"); fi
+cli+=("${args[@]}")
+
+while true; do
+  st_attempt=$((st_attempt + 1)) st_state=installing st_next=""
+  save_state || {
+    give_up "the state could not be written to $dir"
+    exit 1
+  }
+  if [ -z "$is_ready" ]; then
+    on_screen "The IronFlock appliance is being installed (attempt $st_attempt of $attempts). This takes a while."
+    ready
+  fi
+  # The install downloads: a network first, as far as NetworkManager says.
+  "$nm_online" -q -t 120 >/dev/null 2>&1 || true
+  say "attempt $st_attempt of $attempts: ironflock appliance install with ${#args[@]} staged arguments"
+  (umask 077 && : >"$dir/result.json")
+  rc=0
+  HOME=/root timeout --kill-after=2m "$attempt_timeout" "${cli[@]}" </dev/null >"$dir/result.json" || rc=$?
+  st_exit=$rc
+  if [ "$rc" -eq 0 ]; then
+    finish_done
+    exit $?
+  fi
+  message=$(jq -r '.error.message // empty' "$dir/result.json" 2>/dev/null | head -n 3 | tr '\n' ' ' | sed 's/ *$//')
+  case $rc in
+    124 | 137) st_reason="attempt $st_attempt of $attempts took longer than $attempt_timeout" ;;
+    *) st_reason="attempt $st_attempt of $attempts ended with exit code $rc${message:+: $message}" ;;
+  esac
+  complain "$st_reason"
+  case $rc in
+    2 | 3 | 4)
+      give_up "$st_reason"
+      exit 1
+      ;;
+  esac
+  if [ "$st_attempt" -ge "$attempts" ]; then
+    give_up "$st_reason"
+    exit 1
+  fi
+  wait=${waits[st_attempt - 1]:-600}
+  st_state=waiting st_next=$(date -u -d "@$(($(date +%s) + wait))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) + wait))" +%Y-%m-%dT%H:%M:%SZ)
+  save_state
+  say "the next attempt in $((wait / 60)) minutes ($st_next)"
+  sleep "$wait"
+done

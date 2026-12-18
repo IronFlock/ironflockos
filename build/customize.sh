@@ -202,6 +202,10 @@ if [ "$VARIANT" = installer ]; then
     ironflockos-ca.service ironflockos-ca.path ironflockos-ca-reload.service
   # The installer has no /data to put the stick's network profiles on.
   systemctl --root="$ROOT" mask ironflockos-network-profiles.service ironflockos-network-profiles-trial.service
+  # SSH access and an appliance (ADR-0023, ADR-0024) are an installed
+  # device's: the stick has no SSH, and carries neither to the disk.
+  systemctl --root="$ROOT" mask ironflockos-ssh-access.service ironflockos-appliance-host.service \
+    ironflockos-appliance-trial.service ironflockos-appliance-setup.service
   # Its own fstab has no /apps on /data either: the check would only fail.
   systemctl --root="$ROOT" mask ironflockos-apps-check.service
   # A factory reset (ADR-0015) is an installed device's: a request on the
@@ -230,6 +234,11 @@ else
   systemctl --root="$ROOT" enable ironflockos-network-profiles.service ironflockos-network-profiles-trial.service
   # /apps is /data/apps (/etc/fstab); the check says when it is not.
   systemctl --root="$ROOT" enable ironflockos-apps-check.service
+  # SSH access without a .flock (ADR-0023); an IronFlock appliance: its host
+  # part on every root slot, the trial of an updated slot, the install staged
+  # on the IRONFLOCKOS partition (ADR-0024).
+  systemctl --root="$ROOT" enable ironflockos-ssh-access.service ironflockos-appliance-host.service \
+    ironflockos-appliance-trial.service ironflockos-appliance-setup.service
   # The console password of the enrolled user, when the device has one
   # (docs/build.md, "The screen").
   systemctl --root="$ROOT" enable ironflockos-console-password.service
@@ -261,13 +270,15 @@ else
     mkdir -p "$ROOT/etc/ironflockos"
     ln -sfn /data/ironflockos/display.conf "$ROOT/etc/ironflockos/display.conf"
   fi
-  # The device's own enroll, PTP, proxy and CA settings live on /data, so they
-  # outlive updates.
+  # The device's own enroll, PTP, proxy, CA and SSH access settings, and the
+  # appliance's mark, live on /data, so they outlive updates.
   mkdir -p "$ROOT/etc/ironflockos"
   ln -sfn /data/ironflockos/enroll.conf "$ROOT/etc/ironflockos/enroll.conf"
   ln -sfn /data/ironflockos/ptp.conf "$ROOT/etc/ironflockos/ptp.conf"
   ln -sfn /data/ironflockos/proxy.conf "$ROOT/etc/ironflockos/proxy.conf"
   ln -sfn /data/ironflockos/ca.crt "$ROOT/etc/ironflockos/ca.crt"
+  ln -sfn /data/ironflockos/ssh-access.conf "$ROOT/etc/ironflockos/ssh-access.conf"
+  ln -sfn /data/ironflockos/appliance.conf "$ROOT/etc/ironflockos/appliance.conf"
 fi
 if [ "$KERNEL" = rt ]; then
   systemctl --root="$ROOT" enable ironflockos-rt-tuning.service
@@ -300,7 +311,9 @@ if [ "$VARIANT" = installer ]; then
   systemctl --root="$ROOT" is-enabled ironflockos-installer.service >/dev/null || die "ironflockos-installer.service is not enabled"
 else
   for unit in ironflockos-ssh-hostkeys.service ironflockos-enroll.service ironflockos-gce-flock.service ironflockos-fwupd-shim.service \
-    ironflockos-apps-check.service ironflockos-network-profiles.service ironflockos-network-profiles-trial.service; do
+    ironflockos-apps-check.service ironflockos-network-profiles.service ironflockos-network-profiles-trial.service \
+    ironflockos-ssh-access.service ironflockos-appliance-host.service ironflockos-appliance-trial.service \
+    ironflockos-appliance-setup.service; do
     systemctl --root="$ROOT" is-enabled "$unit" >/dev/null || die "$unit is not enabled"
   done
   [ -f "$ROOT/usr/share/dbus-1/system-services/de.pengutronix.rauc.service" ] ||

@@ -44,7 +44,18 @@ shows that the boot goes on, that the attempt is counted (three, then the
 reset gives up), and what the record says.
 The network profiles (`network-profiles.bats`) run against folders that stand
 for the IRONFLOCKOS partition and `/data/network/connections`, with every rule a
-profile has to meet. The trusted CAs (`ca.bats`) run against folders that
+profile has to meet. The SSH access without a `.flock` (`ssh-access.bats`,
+[ADR-0023](adr/0023-ssh-access-without-a-flock.md)) runs against folders that
+stand for the IRONFLOCKOS partition, `/data`, `/run` and `/etc/sudoers.d`, with
+fakes for `getent`, `useradd`, `passwd` and `visudo` and keys that `ssh-keygen`
+makes: every rule of `ssh-access.conf`, the factory reset's holds, a device
+without `/data`. The appliance on IronFlockOS
+([ADR-0024](adr/0024-an-appliance-on-ironflockos.md)) runs against a fake
+`ironflock`: its host part on a new slot (`appliance-host.bats`, with fakes for
+`rauc` and `systemctl` for the trial of an updated slot), and its install staged on
+the IRONFLOCKOS partition (`appliance-setup.bats`): a good run, a run cut short by a
+power loss at each point the state can be in, no network, a key the cloud
+refuses, the refused stagings, the state the CLI reads over SSH. The trusted CAs (`ca.bats`) run against folders that
 stand for the IRONFLOCKOS partition, `/data` and the trust store, with a fake
 `update-ca-certificates` and certificates that `openssl` makes. The RAUC
 backends of the Raspberry Pi (`rpi-tryboot.bats`) and of Jetson
@@ -110,6 +121,18 @@ Sequence:
    the platform; `--no-flock` leaves it out) the slot is enrolled: SSH user, sudo
    rule and agent unit exist, the hostname is the `.flock`'s name, the `.flock` has
    left the IRONFLOCKOS partition and the agent's copy is 0600.
+   The harness puts an `ssh-access.conf` on the IRONFLOCKOS partition as well
+   ([ADR-0023](adr/0023-ssh-access-without-a-flock.md)), for a user of its
+   own and a key it makes: the file has left the partition for a 0600 copy on
+   `/data`, the user's password is locked, `sshd` reads the keys in `/run`
+   besides the user's own, and the user logs in over SSH (to 127.0.0.1, in the
+   VM) with the key and runs `sudo -n`. A file for `root` is refused: `check`
+   says why, the unit fails, the file is renamed `.refused`, and the access
+   stays. The same login works through the change of hands below (enrolled
+   with another device's `.flock`, and back), after the reboot (step 2) and
+   on slot B after the update (step 3), whose first boot created the account
+   again with the uid of its home on `/data`; the factory reset (step 5)
+   removes it.
    Then `ironflock` (IronFlock/ironflock-cli) in the image: it is
    `/usr/bin/ironflock`, nothing named `ironflock-init` is left, and
    `ironflock version` is the `ironflock_version` of `image.json`;
@@ -153,6 +176,18 @@ Sequence:
    in the initramfs; neither nouveau nor nvidia is loaded and
    `nvidia-persistenced` is not enabled; Docker lists the `nvidia` runtime;
    `nvidia-ctk` and `nvidia-container-cli` run.
+   Then the appliance's install staged on the IRONFLOCKOS partition
+   ([ADR-0024](adr/0024-an-appliance-on-ironflockos.md), sections 5 to 7), run by
+   `ironflockos-appliance-setup` with a stand-in for `ironflock` that logs its
+   arguments and ends as the test says (a drop-in points the unit at it; a real
+   install needs a license and the CLI's side): a good run (the staged
+   arguments after `--yes --json --license-file`, `state=done`, nothing of the
+   staging and no key left on the partition, the state 0644, the result 0600);
+   a key the cloud refuses (exit code 3: given up after one attempt, the key in
+   `/opt/ironflock/license.env`, 0600, the staging kept in `staged/`); no
+   network (three attempts, then given up); and under KVM a power loss in the
+   middle of an attempt (`sysrq b`): the boot after it counts the attempt and
+   the next one finishes. SSH works after each; nothing of it stays.
    Then the time: chrony runs and systemd-timesyncd is gone; a `ptp.conf` that
    names the VM's interface gives chrony a PTP source and starts `ptp4l` and
    `phc2sys`; `role=server` gives `ptp4l` the master's settings and takes the
@@ -378,6 +413,16 @@ Sequence:
    refuses slot A, which was tried and not marked good (exit code 3, "which
    did not start successfully", text and `--json`), changes nothing, and GRUB
    would start slot B.
+   Then, under KVM with the test `.flock`, an appliance whose device does not
+   come up on a new slot ([ADR-0024](adr/0024-an-appliance-on-ironflockos.md),
+   sections 3 and 4): with `appliance.conf` on `/data`, a third update into
+   slot A gets the trial mark from slot B's post-install (`from=B`); slot A's
+   first boot restores the appliance's host part through the stand-in for
+   `ironflock appliance restore-host` before Docker starts; the trial's window
+   is three minutes (a drop-in; 30 on a device), the agent never connects, so
+   the trial marks slot A bad and restarts the machine, which comes up on slot
+   B and stays there. What the real host part and a real appliance do is a VM
+   test of `ironflock` (IronFlock/ironflock-cli).
 7. **Crash without a connection.** With a proven system in slot B and a good one
    in slot A, slot B stays up until it has marked itself good, and the kernel
    is crashed on purpose (`/proc/sysrq-trigger`). The device restarts by itself

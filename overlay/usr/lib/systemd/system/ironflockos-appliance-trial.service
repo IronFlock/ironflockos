@@ -1,0 +1,21 @@
+# The trial of a root slot that an update brought under an IronFlock
+# appliance (ADR-0024, section 4): while the slot has the mark that
+# rauc-post-install wrote, this looks every minute whether the agent has
+# reached its platform, the appliance. After 30 minutes without that the
+# machine goes back to the slot it came from, once. Nothing waits for it.
+[Unit]
+Description=IronFlockOS: go back to the old slot when the appliance does not come up
+Documentation=https://github.com/IronFlock/ironflockos/blob/main/docs/adr/0024-an-appliance-on-ironflockos.md
+After=ironflockos-appliance-host.service
+RequiresMountsFor=/data /opt/ironflock
+ConditionPathExists=/var/lib/ironflockos/appliance-trial
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/ironflockos/appliance-host trial-watch
+# A crash of the loop does not end the trial.
+Restart=on-failure
+RestartSec=1min
+
+[Install]
+WantedBy=multi-user.target
