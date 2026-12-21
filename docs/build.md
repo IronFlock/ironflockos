@@ -492,13 +492,18 @@ remote-access tunnels, and passes it to the apps it starts; Docker and
 containerd pull images through it. An app that runs gets the proxy when the
 agent next creates it.
 
-`NO_PROXY` holds `localhost`, `127.0.0.1` and `::1`, then the hosts the
-device-agent's own installer keeps off a proxy, from the device's `.flock`: the
-appliance's domain and its subdomains, and the LAN registries
-(`insecure-registries` and a `docker_registry_url` with a port), and then
-`no_proxy`. A proxy cannot reach back into the LAN, so an appliance behind it
-would be out of reach. A host reached by name needs its name in `no_proxy`, not
-its address.
+`NO_PROXY` holds `localhost`, `127.0.0.1` and `::1`, then the hosts on the LAN
+of the device's `.flock`, as `ironflock agent install` keeps them off a proxy,
+and then `no_proxy`. For a device of an appliance (its `.flock` names
+`appliance_domain`, or an endpoint that is not the IronFlock cloud's) these are
+the appliance's domain, its endpoint (`device_endpoint_url`, often a bare
+address), its registry (`docker_registry_url`), its update base (`update_url`)
+and the `insecure-registries`, each that is not a host of the IronFlock cloud;
+for a device of the cloud, an update base on the LAN (a mirror), the
+`insecure-registries` and a `docker_registry_url` with a port. A name comes with
+its subdomains, an address as it is. A proxy cannot reach back into the LAN, so
+an appliance behind it would be out of reach. A host reached by name needs its
+name in `no_proxy`, not its address.
 
 NTP does not pass an HTTP proxy, and without the right time TLS through the
 proxy fails. chrony already uses the NTP servers DHCP hands out; `ntp=` adds
