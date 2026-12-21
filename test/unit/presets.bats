@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # First-boot presets (systemd applies them on every slot's first boot and
-# enables what none names): the units of the proxy, the trusted CAs, the network profiles,
+# enables what none names): the units of the proxy, the trusted CAs, Docker's registries, the network profiles,
 # the apps' data, the SSH access and the appliance are named on purpose,
 # enabled in the image, and masked on the installer stick.
 
@@ -9,7 +9,7 @@ preset="$repo/overlay/usr/lib/systemd/system-preset/10-ironflockos-device.preset
 units="$repo/overlay/usr/lib/systemd/system"
 customize="$repo/build/customize.sh"
 
-device_units="ironflockos-proxy.service ironflockos-proxy.path ironflockos-ca.service ironflockos-ca.path ironflockos-network-profiles.service
+device_units="ironflockos-proxy.service ironflockos-proxy.path ironflockos-ca.service ironflockos-ca.path ironflockos-docker-registries.service ironflockos-docker-registries.path ironflockos-network-profiles.service
   ironflockos-network-profiles-trial.service ironflockos-apps-check.service ironflockos-ssh-access.service
   ironflockos-appliance-host.service ironflockos-appliance-trial.service ironflockos-appliance-setup.service"
 
@@ -23,7 +23,7 @@ device_units="ironflockos-proxy.service ironflockos-proxy.path ironflockos-ca.se
     [ -f "$units/$unit" ] || { echo "$unit is not a unit of the image"; return 1; }
   done <"$preset"
   # A unit without [Install] needs no line: a path unit starts it.
-  for s in proxy ca; do
+  for s in proxy ca docker-registries; do
     ! grep -q '^\[Install\]' "$units/ironflockos-$s-reload.service"
     grep -qx "Unit=ironflockos-$s-reload.service" "$units/ironflockos-$s.path"
   done
@@ -43,6 +43,7 @@ device_units="ironflockos-proxy.service ironflockos-proxy.path ironflockos-ca.se
   done
   grep -qx ironflockos-proxy.path <<<"$masked" && grep -qx ironflockos-ca.path <<<"$masked"
   grep -qx ironflockos-ca-reload.service <<<"$masked"
+  grep -qx ironflockos-docker-registries.path <<<"$masked" && grep -qx ironflockos-docker-registries-reload.service <<<"$masked"
 }
 
 @test "the presets sort before the distribution's, as the time preset does" {

@@ -510,6 +510,33 @@ NTP does not pass an HTTP proxy, and without the right time TLS through the
 proxy fails. chrony already uses the NTP servers DHCP hands out; `ntp=` adds
 servers for networks that hand out none (`chronyc sources` lists them).
 
+## The registry of an appliance
+
+An IronFlock appliance without TLS serves its registry over plain HTTP
+(`<address>:15001`). Docker pulls from it only when `/etc/docker/daemon.json`
+lists it under `insecure-registries`; without the entry the device connects to
+the appliance, but every pull of an app ends with `server gave HTTP response to
+HTTPS client`.
+
+`ironflockos-docker-registries` keeps that list from the device's `.flock`, at
+boot before Docker starts and whenever the agent's copy changes
+(`ironflockos-docker-registries.path`, after `ironflock agent configure -c`), with
+the rule of `ironflock agent install` on other systems: the `.flock`'s
+`insecure-registries`, and its `docker_registry_url` when it names a port. The
+registry of the cloud, or of an appliance with TLS, names none and gets no entry.
+A Docker that runs reloads the list and keeps its containers running.
+
+Every other key and entry of `daemon.json` stays. What the script added is in
+`/var/lib/ironflockos/docker-registries`, in the root slot as `daemon.json` is;
+only that goes again when the `.flock` no longer names it (a running Docker
+gets an empty list, as a reload without the key would leave it the registries it had;
+the next boot removes that list). An A/B update brings the
+image's `daemon.json`, and the first boot of the slot adds the entries anew. An entry
+that is not a host with an optional port is left out, as Docker would not start with
+it, and a `daemon.json` that cannot be read stays as it is. On the machine of an
+appliance (`/etc/ironflockos/appliance.conf`, or a `.flock` whose registry is
+`localhost`) nothing is touched: `ironflock appliance` keeps Docker's settings there.
+
 ## Trusted CAs
 
 A device reaches an IronFlock appliance over TLS: the device-agent at

@@ -199,7 +199,8 @@ if [ "$VARIANT" = installer ]; then
   systemctl --root="$ROOT" mask ironflockos-enroll.service \
     ironflockos-ssh-hostkeys.service docker.service docker.socket containerd.service ssh.service \
     systemd-repart.service ironflockos-proxy.service ironflockos-proxy.path ironflockos-proxy-reload.service \
-    ironflockos-ca.service ironflockos-ca.path ironflockos-ca-reload.service
+    ironflockos-ca.service ironflockos-ca.path ironflockos-ca-reload.service \
+    ironflockos-docker-registries.service ironflockos-docker-registries.path ironflockos-docker-registries-reload.service
   # The installer has no /data to put the stick's network profiles on.
   systemctl --root="$ROOT" mask ironflockos-network-profiles.service ironflockos-network-profiles-trial.service
   # SSH access and an appliance (ADR-0023, ADR-0024) are an installed
@@ -224,11 +225,13 @@ else
   # chrony keeps the time; the PTP units run only when ptp.conf names an
   # interface (docs/build.md, "Time"). ironflockos-proxy hands the site's proxy
   # to the agent and Docker (docs/build.md, "Proxy"); ironflockos-ca puts the
-  # site's CAs into the trust store (docs/build.md, "Trusted CAs").
+  # site's CAs into the trust store (docs/build.md, "Trusted CAs");
+  # ironflockos-docker-registries lists an appliance's plain-HTTP registry in
+  # Docker's settings (docs/build.md, "The registry of an appliance").
   systemctl --root="$ROOT" enable ironflockos-ssh-hostkeys.service \
     ironflockos-enroll.service ironflockos-gce-flock.service ssh.service ironflockos-fwupd-shim.service docker.service \
     NetworkManager.service chrony.service ironflockos-ptp.service ironflockos-ptp4l.service ironflockos-phc2sys.service \
-    ironflockos-proxy.service ironflockos-ca.service
+    ironflockos-proxy.service ironflockos-ca.service ironflockos-docker-registries.service
   # NetworkManager profiles from the IRONFLOCKOS partition (docs/build.md,
   # "Network profiles"), on trial until the agent has connected with them.
   systemctl --root="$ROOT" enable ironflockos-network-profiles.service ironflockos-network-profiles-trial.service

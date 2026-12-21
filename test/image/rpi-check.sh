@@ -102,7 +102,7 @@ check "the apps' data is /data/apps, the mount point in the image" \
 for unit in ironflockos-ssh-hostkeys.service ironflockos-enroll.service ssh.service \
   docker.service NetworkManager.service chrony.service ironflockos-ptp.service ironflockos-ptp.path \
   ironflockos-ptp4l.service ironflockos-phc2sys.service ironflockos-proxy.service ironflockos-proxy.path \
-  ironflockos-ca.service ironflockos-ca.path ironflockos-apps-check.service ironflockos-network-profiles.service ironflockos-network-profiles-trial.service; do
+  ironflockos-ca.service ironflockos-ca.path ironflockos-docker-registries.service ironflockos-docker-registries.path ironflockos-apps-check.service ironflockos-network-profiles.service ironflockos-network-profiles-trial.service; do
   check "$unit is enabled" systemctl --root="$work/root" -q is-enabled "$unit"
 done
 check "chrony keeps the time, not systemd-timesyncd" test ! -e "$work/root/usr/lib/systemd/system/systemd-timesyncd.service"
