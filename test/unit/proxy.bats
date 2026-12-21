@@ -68,12 +68,14 @@ JSON
 
 @test "NO_PROXY: a device of an appliance reaches its endpoint, registry and update base directly, a bare address too" {
   printf 'http_proxy=http://proxy:3128\n' >"$tmp/data/proxy.conf"
-  # As an appliance writes its own device's .flock: the domain is a name of
-  # nip.io, the endpoint the bare address the agent connects to.
+  # The .flock of the appliance machine's own device: the domain is a name of
+  # nip.io, the registry localhost, and only the endpoint names the bare
+  # address the agent connects to.
   cat >"$tmp/agent/device-config.flock" <<'JSON'
 {"appliance_domain": "10.132.0.21.nip.io",
  "device_endpoint_url": "ws://10.132.0.21:18080/ws-re-dev",
- "docker_registry_url": "10.132.0.21:15001/",
+ "docker_registry_url": "localhost:15001/",
+ "insecure-registries": "localhost:15001/",
  "update_url": "http://localhost:15002/dl"}
 JSON
   run bash "$proxy"
