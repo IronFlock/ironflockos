@@ -1,0 +1,10 @@
+[Unit]
+Description=IronFlockOS: Docker's registries for a changed .flock
+# The boot's own run writes the file too: the change waits for that run.
+After=ironflockos-docker-registries.service
+# However often the .flock is written, the watch goes on.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/ironflockos/docker-registries apply

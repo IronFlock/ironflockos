@@ -1,0 +1,10 @@
+# Another .flock on the running device (ironflock agent configure -c).
+[Unit]
+Description=IronFlockOS: watch the agent's .flock for Docker's registries
+
+[Path]
+PathChanged=/opt/ironflock/device-agent/device-config.flock
+Unit=ironflockos-docker-registries-reload.service
+
+[Install]
+WantedBy=multi-user.target

@@ -66,6 +66,50 @@ JSON
   [ "$(value NO_PROXY)" = "localhost,127.0.0.1,::1,appliance.local,.appliance.local,192.168.1.10,reg.lan,fd00::5,fe80::1,10.0.0.0/8,.corp.example" ]
 }
 
+@test "NO_PROXY: a device of an appliance reaches its endpoint, registry and update base directly, a bare address too" {
+  printf 'http_proxy=http://proxy:3128\n' >"$tmp/data/proxy.conf"
+  # The .flock of the appliance machine's own device: the domain is a name of
+  # nip.io, the registry localhost, and only the endpoint names the bare
+  # address the agent connects to.
+  cat >"$tmp/agent/device-config.flock" <<'JSON'
+{"appliance_domain": "10.132.0.21.nip.io",
+ "device_endpoint_url": "ws://10.132.0.21:18080/ws-re-dev",
+ "docker_registry_url": "localhost:15001/",
+ "insecure-registries": "localhost:15001/",
+ "update_url": "http://localhost:15002/dl"}
+JSON
+  run bash "$proxy"
+  [ "$status" -eq 0 ]
+  [ "$(value NO_PROXY)" = "localhost,127.0.0.1,::1,10.132.0.21.nip.io,.10.132.0.21.nip.io,10.132.0.21" ]
+  # Without a domain, a name as endpoint makes it an appliance's: the
+  # router's name, its registry, its update base, with their subdomains.
+  cat >"$tmp/agent/device-config.flock" <<'JSON'
+{"device_endpoint_url": "wss://Appliance.Plant.Example:443/ws-re-dev",
+ "docker_registry_url": "registry.plant.example/",
+ "update_url": "https://[fd00::7]:15002/dl"}
+JSON
+  bash "$proxy"
+  [ "$(value NO_PROXY)" = "localhost,127.0.0.1,::1,appliance.plant.example,.appliance.plant.example,registry.plant.example,.registry.plant.example,fd00::7" ]
+}
+
+@test "NO_PROXY: the hosts of the IronFlock cloud stay on the proxy; a mirror on the LAN does not" {
+  printf 'http_proxy=http://proxy:3128\n' >"$tmp/data/proxy.conf"
+  cat >"$tmp/agent/device-config.flock" <<'JSON'
+{"device_endpoint_url": "wss://cbw.ironflock.com/ws-re-dev",
+ "docker_registry_url": "europe-docker.pkg.dev/ironflock/apps/",
+ "update_url": "https://instance-registry.ironflock.com/dl"}
+JSON
+  bash "$proxy"
+  [ "$(value NO_PROXY)" = "localhost,127.0.0.1,::1" ]
+  cat >"$tmp/agent/device-config.flock" <<'JSON'
+{"device_endpoint_url": "wss://cbw.record-evolution.com/ws-re-dev",
+ "docker_registry_url": "registry.reswarm.io/",
+ "update_url": "http://mirror.lan:8418/dl"}
+JSON
+  bash "$proxy"
+  [ "$(value NO_PROXY)" = "localhost,127.0.0.1,::1,mirror.lan,.mirror.lan" ]
+}
+
 @test "on a first boot the .flock on the IRONFLOCKOS partition decides, not an old copy" {
   printf 'http_proxy=http://proxy:3128\n' >"$tmp/data/proxy.conf"
   echo '{"appliance_domain": "old.example"}' >"$tmp/agent/device-config.flock"

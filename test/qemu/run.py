@@ -2479,10 +2479,19 @@ esac
         with its sessions, the one that runs the command among them: the
         command finishes all the same. Then back, as root, for the rest of the
         test. The device key in a .flock is PKCS#8, which ssh does not read: the
-        login uses a key of the test's own, added for the first owner."""
+        login uses a key of the test's own, added for the first owner. The other
+        owner's device is one of an appliance without TLS: Docker takes the
+        appliance's plain-HTTP registry while the device is that one, without a
+        restart (docs/build.md, "The registry of an
+        appliance")."""
         first, other = "/root/ironflockos-ci-first.flock", "/root/ironflockos-ci-other.flock"
         key = "/root/ironflockos-ci-ssh"
-        data = base64.b64encode(json.dumps(test_flock(OTHER_FLOCK_NAME, OTHER_OWNER, "4713")).encode()).decode()
+        registry = "192.0.2.10:15001"
+        flock = dict(test_flock(OTHER_FLOCK_NAME, OTHER_OWNER, "4713"), docker_registry_url=registry + "/")
+        data = base64.b64encode(json.dumps(flock).encode()).decode()
+        insecure = f"docker info --format '{{{{json .RegistryConfig.IndexConfigs}}}}' | grep -qF '\"{registry}\"'"
+        self.vm.run(f"! {insecure}")
+        docker_since = self.vm.run("systemctl show -p MainPID --value docker.service").strip()
         self.vm.run(f"install -m 600 /opt/ironflock/device-agent/device-config.flock {first}")
         self.vm.run(f"echo {data} | base64 -d > {other} && chmod 600 {other}")
         self.vm.run(f"rm -f {key} {key}.pub && ssh-keygen -q -t ed25519 -N '' -f {key}")
@@ -2506,6 +2515,7 @@ esac
         if copy.get("device_key") != "4713" or copy.get("name") != OTHER_FLOCK_NAME:
             raise TestFailure(f"the agent's .flock is not the other device's: device_key {copy.get('device_key')!r}")
         self.vm.run("systemctl is-enabled ironflock-device-agent.service")
+        self.wait_for(insecure, 60, "Docker to take the plain-HTTP registry of the other device's appliance")
         # ADR-0023: the access of ssh-access.conf is no .flock's: it stays.
         self.ssh_access_works("enrolled with another device's .flock")
 
@@ -2513,6 +2523,11 @@ esac
         if rc != 0:
             raise TestFailure(f"agent configure -c back to the first device ended with {rc}:\n{out}")
         self.vm.run(f"! id {OTHER_OWNER} && test ! -e /etc/sudoers.d/ironflock-{OTHER_OWNER}")
+        self.wait_for(f"! {insecure}", 60, "Docker to drop the registry of the other device's appliance")
+        # An empty list until the next boot, and the record empty with it.
+        self.vm.run("test ! -s /var/lib/ironflockos/docker-registries")
+        if self.vm.run("systemctl show -p MainPID --value docker.service").strip() != docker_since:
+            raise TestFailure("Docker restarted for its registries: a reload is enough")
         self.enrolled(first=False)
         self.ssh_access_works("enrolled with the first device's .flock again")
         self.vm.run(f"rm -f {first} {other} {key} {key}.pub")

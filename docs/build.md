@@ -404,7 +404,8 @@ replaces, so the image keeps it going:
   (`install.conf` with its arguments, `license.env` with the key, the files they
   name). `ironflockos-appliance-setup` runs it on the first boot, up to three
   attempts, and then removes the folder; when it gives up, the key goes to
-  `/opt/ironflock/license.env` and the reason to the splash, and SSH stays.
+  the install directory's `license.env` and the reason to the splash, and SSH
+  stays: `sudo ironflock appliance install` goes on with the staged options.
   `/data/ironflockos/appliance-setup/state` says where it is, readable by any
   user over SSH.
 
@@ -492,17 +493,49 @@ remote-access tunnels, and passes it to the apps it starts; Docker and
 containerd pull images through it. An app that runs gets the proxy when the
 agent next creates it.
 
-`NO_PROXY` holds `localhost`, `127.0.0.1` and `::1`, then the hosts the
-device-agent's own installer keeps off a proxy, from the device's `.flock`: the
-appliance's domain and its subdomains, and the LAN registries
-(`insecure-registries` and a `docker_registry_url` with a port), and then
-`no_proxy`. A proxy cannot reach back into the LAN, so an appliance behind it
-would be out of reach. A host reached by name needs its name in `no_proxy`, not
-its address.
+`NO_PROXY` holds `localhost`, `127.0.0.1` and `::1`, then the hosts on the LAN
+of the device's `.flock`, as `ironflock agent install` keeps them off a proxy,
+and then `no_proxy`. For a device of an appliance (its `.flock` names
+`appliance_domain`, or an endpoint that is not the IronFlock cloud's) these are
+the appliance's domain, its endpoint (`device_endpoint_url`, often a bare
+address), its registry (`docker_registry_url`), its update base (`update_url`)
+and the `insecure-registries`, each that is not a host of the IronFlock cloud;
+for a device of the cloud, an update base on the LAN (a mirror), the
+`insecure-registries` and a `docker_registry_url` with a port. A name comes with
+its subdomains, an address as it is. A proxy cannot reach back into the LAN, so
+an appliance behind it would be out of reach. A host reached by name needs its
+name in `no_proxy`, not its address.
 
 NTP does not pass an HTTP proxy, and without the right time TLS through the
 proxy fails. chrony already uses the NTP servers DHCP hands out; `ntp=` adds
 servers for networks that hand out none (`chronyc sources` lists them).
+
+## The registry of an appliance
+
+An IronFlock appliance without TLS serves its registry over plain HTTP
+(`<address>:15001`). Docker pulls from it only when `/etc/docker/daemon.json`
+lists it under `insecure-registries`; without the entry the device connects to
+the appliance, but every pull of an app ends with `server gave HTTP response to
+HTTPS client`.
+
+`ironflockos-docker-registries` keeps that list from the device's `.flock`, at
+boot before Docker starts and whenever the agent's copy changes
+(`ironflockos-docker-registries.path`, after `ironflock agent configure -c`), with
+the rule of `ironflock agent install` on other systems: the `.flock`'s
+`insecure-registries`, and its `docker_registry_url` when it names a port. The
+registry of the cloud, or of an appliance with TLS, names none and gets no entry.
+A Docker that runs reloads the list and keeps its containers running.
+
+Every other key and entry of `daemon.json` stays. What the script added is in
+`/var/lib/ironflockos/docker-registries`, in the root slot as `daemon.json` is;
+only that goes again when the `.flock` no longer names it (a running Docker
+gets an empty list, as a reload without the key would leave it the registries it had;
+the next boot removes that list). An A/B update brings the
+image's `daemon.json`, and the first boot of the slot adds the entries anew. An entry
+that is not a host with an optional port is left out, as Docker would not start with
+it, and a `daemon.json` that cannot be read stays as it is. On the machine of an
+appliance (`/etc/ironflockos/appliance.conf`, or a `.flock` whose registry is
+`localhost`) nothing is touched: `ironflock appliance` keeps Docker's settings there.
 
 ## Trusted CAs
 

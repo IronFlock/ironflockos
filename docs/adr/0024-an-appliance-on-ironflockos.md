@@ -194,7 +194,9 @@ The CLI stages the install in the folder `appliance` in the root of the IRONFLOC
   install gave up: <reason>. Log in over SSH and run: sudo ironflock appliance install".
   `<install-dir>` is `/opt/ironflock`, or the value of `--install-dir` among the arguments.
   SSH, the agent and everything else of the machine run on; nothing is tried again by
-  itself. `sudo ironflock appliance install` over SSH goes on with the same license.
+  itself. `sudo ironflock appliance install` over SSH goes on with the same license and,
+  from `ironflock` 2.9.0, with the options of `staged/install.conf`: one given on the command
+  line goes before the staged one. Before 2.9.0 the options had to be given again.
 - **A boot that finds `done` or `gave-up`** with the same staging still on the partition (a
   power loss before it was removed, or a copy to `/data` that failed) finishes: for `gave-up`
   the steps of giving up again, each of them idempotent, then the removal. A different staging starts anew:

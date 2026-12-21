@@ -1,0 +1,20 @@
+[Unit]
+Description=IronFlockOS: the appliance's plain-HTTP registry in Docker's settings
+Documentation=https://github.com/IronFlock/ironflockos/blob/main/docs/build.md
+# The IRONFLOCKOS partition and the agent's .flock copy on /opt/ironflock, as
+# ironflockos-proxy reads them; without them (ADR-0015) from what there is.
+After=local-fs.target ironflockos-data-layout.service boot-efi.mount data.mount
+RequiresMountsFor=/opt/ironflock
+# Docker reads daemon.json at its start. Not after ironflockos-enroll, which
+# runs after Docker: on a first boot the .flock is still on the IRONFLOCKOS
+# partition, where this reads it.
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/ironflockos/docker-registries
+
+[Install]
+WantedBy=multi-user.target
+Also=ironflockos-docker-registries.path

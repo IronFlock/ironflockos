@@ -83,21 +83,39 @@ parse() {
   [ -n "$https_proxy" ] || https_proxy=$http_proxy
 }
 
-# flock_bypass FILE: the hosts of a .flock the agent's installer keeps off the
-# proxy: the appliance's domain (and its subdomains) and the LAN registries
-# (insecure-registries, and a docker_registry_url with a port), without port.
+# flock_bypass FILE: the hosts of a .flock that the device reaches on the LAN,
+# kept off the proxy as ironflock keeps them (agent install and configure).
+# Of a device of an appliance (the .flock names appliance_domain, or an
+# endpoint that is not the IronFlock cloud's): the appliance's domain, the
+# endpoint (device_endpoint_url, the appliance's router, often a bare
+# address), the registry (docker_registry_url), the update base (update_url)
+# and the insecure registries, each that is not a host of the cloud. Of a
+# .flock of the cloud: an update base on the LAN (a mirror), the insecure
+# registries and a docker_registry_url with a port. A name comes with its
+# subdomains (name and .name), an address as it is; no port.
 flock_bypass() {
   jq -r '
-    def host: ascii_downcase | sub("^https?://"; "") | sub("/.*$"; "")
+    def host: ascii_downcase | sub("^[a-z][a-z0-9+.-]*://"; "") | sub("^[^/@]*@"; "") | sub("/.*$"; "")
       | if test("^\\[") then capture("^\\[(?<h>[^\\]]+)\\]").h
         elif (split(":") | length) == 2 then sub(":[0-9]+$"; "")
-        else . end;
-    (.appliance_domain // "" | select(. != "") | ascii_downcase | (., "." + .)),
-    (."insecure-registries" // "" | select(. != "")
-      | . as $listed | (try fromjson catch $listed) | if type == "array" then .[] else . end
-      | tostring | host),
-    (.docker_registry_url // "" | ascii_downcase | sub("^https?://"; "") | sub("/.*$"; "")
-      | select(test(":[0-9]+$")) | host)
+        else . end
+      | sub("\\.$"; "");
+    def cloud: . as $h | ($h == "storage.googleapis.com")
+      or any("ironflock.com", "ironflock.dev", "record-evolution.com", "reswarm.io"; . as $d | $h == $d or ($h | endswith("." + $d)));
+    def address: test("^[0-9.]+$") or test(":") or . == "localhost";
+    def entries: if address then . else ltrimstr("*") | ltrimstr(".") | select(. != "") | (., "." + .) end;
+    def lan: tostring | select(. != "") | host | select(. != "" and (cloud | not));
+    (.appliance_domain // "" | tostring | ascii_downcase | gsub("\\s"; "")) as $domain
+    | ((.device_endpoint_url // "") | tostring | host) as $endpoint
+    | ($domain != "" or ($endpoint != "" and ($endpoint | cloud | not))) as $appliance
+    | ($domain | select(. != "") | entries),
+      (if $appliance then (.device_endpoint_url // "", .docker_registry_url // "") | lan | entries else empty end),
+      (.update_url // "" | lan | entries),
+      (."insecure-registries" // "" | select(. != "")
+        | . as $listed | (try fromjson catch $listed) | if type == "array" then .[] else . end
+        | tostring | host),
+      (if $appliance then empty else .docker_registry_url // "" | tostring | ascii_downcase
+        | select(test(":[0-9]+/?$") or test(":[0-9]+/")) | host end)
   ' "$1" 2>/dev/null || true
 }
 

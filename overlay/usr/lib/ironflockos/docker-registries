@@ -1,0 +1,157 @@
+#!/bin/bash
+# The plain-HTTP registry of the device's appliance in Docker's settings
+# (docs/build.md, "The registry of an appliance").
+#
+# An IronFlock appliance without TLS serves its registry over plain HTTP
+# (<address>:15001). Docker pulls from it only when daemon.json lists it under
+# insecure-registries; else every pull of an app ends with "server gave HTTP
+# response to HTTPS client". This keeps the list as `ironflock agent install`
+# keeps it on other systems, from the device's .flock: its insecure-registries,
+# and its docker_registry_url when that names a port (a registry with TLS, the
+# cloud's or an appliance's, names none and needs no entry).
+#
+# Every other key and entry of daemon.json stays. What was added here is in
+# /var/lib/ironflockos/docker-registries (in the root slot, as daemon.json is):
+# only that goes again, once the .flock no longer names it. An update brings a
+# slot with the image's daemon.json, and the first boot adds the entries anew.
+# With the last entry gone a running Docker gets an empty list, as one that
+# reloads a daemon.json without the key keeps the registries it had; the record
+# stays then, empty, and the next boot removes the list. (Without the key Docker
+# takes a registry on the device itself over plain HTTP, with an empty list not.)
+#
+# On the machine of an appliance nothing is touched: `ironflock appliance`
+# keeps Docker's settings there.
+#
+# Without an argument (ironflockos-docker-registries.service, at boot before
+# Docker) the .flock is the one enroll takes on this boot, else the agent's
+# copy. "apply" (ironflockos-docker-registries-reload.service, when the agent's
+# copy changes) takes the agent's copy and has a running Docker reload the
+# list, which keeps its containers running.
+set -euo pipefail
+
+# IRONFLOCKOS_DAEMON_JSON, IRONFLOCKOS_ESP, IRONFLOCKOS_RUN, IRONFLOCKOS_STATE,
+# IRONFLOCKOS_AGENT_FLOCK, IRONFLOCKOS_APPLIANCE_CONF: for the unit tests only.
+daemon=${IRONFLOCKOS_DAEMON_JSON:-/etc/docker/daemon.json}
+esp=${IRONFLOCKOS_ESP:-/boot/efi}
+run=${IRONFLOCKOS_RUN:-/run/ironflockos}
+state=${IRONFLOCKOS_STATE:-/var/lib/ironflockos}
+agent_flock=${IRONFLOCKOS_AGENT_FLOCK:-/opt/ironflock/device-agent/device-config.flock}
+appliance_conf=${IRONFLOCKOS_APPLIANCE_CONF:-/etc/ironflockos/appliance.conf}
+record=$state/docker-registries
+
+if [ -e "$appliance_conf" ]; then
+  echo "docker-registries: this machine has an appliance, which keeps Docker's settings"
+  exit 0
+fi
+
+# usable FILE: a .flock that enroll would take.
+usable() { jq -e 'type == "object" and .device_key != null and (.secret // "") != ""' "$1" >/dev/null 2>&1; }
+
+# A factory reset's hold on the IRONFLOCKOS partition's .flock: as enroll.
+hold=$(cat "$run/factory-reset-hold" 2>/dev/null || true)
+flock="" found=""
+if [ "${1:-}" != apply ] && [ "$hold" != wait ] && [ "$hold" != gave-up ]; then
+  for f in "$esp"/*.[Ff][Ll][Oo][Cc][Kk]; do
+    [ -f "$f" ] || continue
+    found=1
+    if usable "$f" && { [ -z "$flock" ] || [ "$f" -nt "$flock" ]; }; then flock=$f; fi
+  done
+fi
+if [ -z "$flock" ] && [ -f "$agent_flock" ]; then
+  found=1
+  if usable "$agent_flock"; then flock=$agent_flock; fi
+fi
+if [ -z "$flock" ] && [ -n "$found" ]; then
+  echo "docker-registries: no .flock that can be read: Docker's settings stay as they are" >&2
+  exit 0
+fi
+
+flock_json='{}'
+if [ -n "$flock" ]; then flock_json=$(jq -c . "$flock"); fi
+daemon_json='{}'
+if [ -s "$daemon" ]; then
+  daemon_json=$(jq -c . "$daemon" 2>/dev/null) || daemon_json=null
+fi
+
+live=false
+if [ "${1:-}" = apply ] && systemctl is-active -q docker.service; then live=true; fi
+recorded=false
+if [ -e "$record" ]; then recorded=true; fi
+
+# {daemon, record, added, removed, skipped}; null when daemon.json is not what
+# it should be, "appliance" for the .flock of an appliance's own machine (its
+# registry is localhost), whose install is still under way.
+result=$(jq -nc --argjson flock "$flock_json" --argjson daemon "$daemon_json" \
+  --argjson live "$live" --argjson recorded "$recorded" \
+  --arg record "$(cat "$record" 2>/dev/null || true)" '
+  def norm: tostring | gsub("^\\s+|\\s+$"; "") | sub("^https?://"; "") | sub("/.*$"; "") | ascii_downcase;
+  def once: reduce .[] as $e ([]; if index([$e]) then . else . + [$e] end);
+  # What dockerd takes: with any other entry it does not start.
+  def valid: test("^([a-z0-9]([a-z0-9._-]*[a-z0-9])?|\\[[0-9a-f:.]+\\])(:[0-9]{1,5})?$")
+    and ((capture("\\]?:(?<p>[0-9]+)$") // {p: "0"}).p | tonumber) <= 65535;
+  ($flock.docker_registry_url // "" | norm) as $registry
+  | if ($registry | test("^(localhost|127\\.[0-9.]+)(:|$)")) then "appliance"
+    elif ($daemon | type) != "object" or ($daemon | has("insecure-registries") and (."insecure-registries" | type) != "array") then null
+    else
+      ([($flock."insecure-registries" // "" | . as $l
+          | (if type == "string" then (try (fromjson | arrays) catch $l) // $l else . end)
+          | if type == "array" then .[] else . end | norm),
+        ($registry | select(test(":[0-9]+$")))]
+        | map(select(. != "")) | once) as $named
+      | ($named | map(select(valid))) as $wanted
+      | ($record | split("\n") | map(select(. != ""))) as $ours
+      | ($daemon."insecure-registries" // []) as $list
+      | ($ours - $wanted) as $gone
+      | ($list | map(select((type == "string" and (norm | IN($gone[]))) | not))) as $kept
+      | ($wanted - ($kept | map(norm))) as $added
+      | ($kept + $added) as $new
+      | ($new == [] and $recorded) as $emptied
+      | (if $emptied and ($live | not) then ($daemon | del(."insecure-registries"))
+         elif $new == $list then $daemon
+         else $daemon + {"insecure-registries": $new} end) as $written
+      | {daemon: $written, changed: ($written != $daemon), keep: ($emptied and $live),
+         record: ([$ours[] | select(IN($wanted[]))] + $added | once),
+         added: $added, removed: [$gone[] | select(IN($list[] | norm))], skipped: ($named - $wanted)}
+    end')
+
+case $result in
+  null)
+    echo "docker-registries: $daemon is not a JSON object with a list of insecure-registries: it stays as it is" >&2
+    exit 1
+    ;;
+  '"appliance"')
+    echo "docker-registries: the .flock is of an appliance's own machine, whose install keeps Docker's settings"
+    exit 0
+    ;;
+esac
+
+list() { jq -r --arg k "$1" '.[$k] | join(", ")' <<<"$result"; }
+
+skipped=$(list skipped)
+[ -z "$skipped" ] || echo "docker-registries: not a registry's host and port, left out: $skipped" >&2
+
+# The record first: a run cut short leaves no entry it does not know.
+new_record=$(jq -r '.record[]' <<<"$result")
+if [ "$new_record" != "$(cat "$record" 2>/dev/null || true)" ]; then
+  mkdir -p "$state"
+  if [ -n "$new_record" ]; then
+    printf '%s\n' "$new_record" >"$record.new"
+    mv "$record.new" "$record"
+  elif [ "$(jq .keep <<<"$result")" = true ]; then
+    : >"$record"
+  fi
+fi
+if [ "$(jq .changed <<<"$result")" = true ]; then
+  mkdir -p "$(dirname "$daemon")"
+  jq .daemon <<<"$result" >"$daemon.new"
+  chmod 0644 "$daemon.new"
+  sync "$daemon.new"
+  mv "$daemon.new" "$daemon"
+  added=$(list added) removed=$(list removed)
+  [ -z "$added" ] || echo "docker-registries: Docker pulls over plain HTTP from $added"
+  [ -z "$removed" ] || echo "docker-registries: no longer over plain HTTP: $removed"
+  if [ "$live" = true ]; then systemctl reload docker.service; fi
+else
+  echo "docker-registries: nothing to change"
+fi
+if [ -z "$new_record" ] && [ "$(jq .keep <<<"$result")" != true ]; then rm -f "$record"; fi

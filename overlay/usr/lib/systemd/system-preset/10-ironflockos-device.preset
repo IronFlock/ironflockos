@@ -2,9 +2,9 @@
 # "uninitialized") and enables what no preset names. build/customize.sh
 # enables these in the image already; they are named here on purpose, so a
 # slot's first boot keeps them on. On the installer stick they are masked,
-# which no preset undoes. ironflockos-proxy-reload.service and
-# ironflockos-ca-reload.service have no [Install] section: their path units
-# start them.
+# which no preset undoes. ironflockos-proxy-reload.service,
+# ironflockos-ca-reload.service and ironflockos-docker-registries-reload.service
+# have no [Install] section: their path units start them.
 #
 # The site's proxy and NTP servers, from /etc/ironflockos/proxy.conf and the
 # IRONFLOCKOS partition (docs/build.md, "Proxy").
@@ -14,6 +14,10 @@ enable ironflockos-proxy.path
 # partition (docs/build.md, "Trusted CAs").
 enable ironflockos-ca.service
 enable ironflockos-ca.path
+# The plain-HTTP registry of the device's appliance in Docker's settings
+# (docs/build.md, "The registry of an appliance").
+enable ironflockos-docker-registries.service
+enable ironflockos-docker-registries.path
 # Network profiles from the IRONFLOCKOS partition, and their trial (docs/build.md,
 # "Network profiles").
 enable ironflockos-network-profiles.service
