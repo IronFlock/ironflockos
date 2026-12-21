@@ -404,7 +404,8 @@ replaces, so the image keeps it going:
   (`install.conf` with its arguments, `license.env` with the key, the files they
   name). `ironflockos-appliance-setup` runs it on the first boot, up to three
   attempts, and then removes the folder; when it gives up, the key goes to
-  `/opt/ironflock/license.env` and the reason to the splash, and SSH stays.
+  the install directory's `license.env` and the reason to the splash, and SSH
+  stays: `sudo ironflock appliance install` goes on with the staged options.
   `/data/ironflockos/appliance-setup/state` says where it is, readable by any
   user over SSH.
 
