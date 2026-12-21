@@ -416,7 +416,7 @@ jobs:
         run: build/reuse.sh files manifest/build.tsv out "$IMAGE"
       - name: authenticate the bundle signer (release only)
         if: env.MODE == 'release' && env.BUNDLE == 'true'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-release@record-1283.iam.gserviceaccount.com
@@ -558,7 +558,7 @@ jobs:
           ls -l out/*/
       - name: authenticate the publisher (release only)
         if: env.MODE == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-publisher@record-1283.iam.gserviceaccount.com
@@ -625,7 +625,7 @@ jobs:
             tee -a "$GITHUB_STEP_SUMMARY"
       - name: authenticate the publisher (release only)
         if: env.MODE == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-publisher@record-1283.iam.gserviceaccount.com
@@ -681,7 +681,7 @@ jobs:
           esac
       - name: authenticate the catalog signer (release only)
         if: env.MODE == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-release@record-1283.iam.gserviceaccount.com
@@ -723,7 +723,7 @@ jobs:
           retention-days: 30
       - name: authenticate the publisher (release only)
         if: env.MODE == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-publisher@record-1283.iam.gserviceaccount.com
@@ -782,7 +782,7 @@ jobs:
           path: meta
       - name: authenticate the publisher (release only)
         if: env.MODE == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-publisher@record-1283.iam.gserviceaccount.com
@@ -822,7 +822,7 @@ jobs:
         run: |
           curl -fsS --retry 5 -o previous.json https://storage.googleapis.com/ironflock-downloads/ironflockos/manifest.json
       - name: authenticate the catalog signer
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-release@record-1283.iam.gserviceaccount.com
@@ -840,7 +840,7 @@ jobs:
           cd ../..
           jq '{issued_at, channels, releases: (.releases | keys)}' payload.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: authenticate the publisher
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ironflockos-publisher@record-1283.iam.gserviceaccount.com
